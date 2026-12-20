@@ -16,17 +16,22 @@ hide behind proof-of-work gates.
 
 ## How it decides where to look
 
-1. **Instance discovery.** Healthy mirrors come from `status.d420.de`, cached for
-   six hours, merged with a seed list. Nothing is hard-coded to a mirror that
-   died last year.
-2. **Cheapest transport first.** `/<user>/rss` is plain HTTP and answers in about
-   two seconds. Only when the feed is challenge-gated, or you asked for
-   engagement counts, does it launch a browser.
+1. **Instance discovery.** Healthy mirrors are merged from `status.d420.de`
+   and `status.d420.net` (different Nitter pools), cached for six hours, and
+   merged with verified seed mirrors. `NITTER_INSTANCES` pins your own
+   instance first.
+2. **Cheapest transport first.** Timeline and search RSS are plain HTTP and
+   answer in about a second. RSS is swept across candidates before a bounded
+   browser fallback. A browser goes first only for engagement counts or
+   multi-page timelines.
 3. **Browser fallback.** Camoufox if installed, otherwise Playwright with bundled
    Chromium, otherwise your installed Google Chrome. The browser clears the
    JavaScript proof-of-work gate and the cookies are reused for later calls.
-4. **Health memory.** An instance that failed in the last fifteen minutes sinks
-   to the bottom of the queue, so repeated calls get faster, not slower.
+4. **Per-capability health memory.** Timeline, search and status health are
+   tracked separately per mirror, so a search failure does not sink a working
+   timeline; valid empty answers never count as failures.
+5. **Hard deadline.** Every call has a total time budget covering HTTP and
+   browser startup, and returns partial results rather than hanging.
 
 ## Install
 
@@ -54,16 +59,27 @@ The package ships a stdio MCP server. Register it once:
 opencode mcp add nitter --global -- nitter-search-mcp
 ```
 
-That yields three native tools:
+That yields four native tools:
 
 | Tool | Use it for |
 |------|------------|
-| `nitter_user_tweets` | A person's timeline, newest first. Fastest path. |
-| `nitter_search_tweets` | Keyword, date-scoped, or filtered search. |
-| `nitter_list_nitter_instances` | Which mirrors are reachable right now. |
+| `search_tweets` | Keyword, date-scoped, or filtered search. |
+| `user_tweets` | A person's timeline, newest first. Fastest path. |
+| `get_tweet` | One tweet by status URL or id. Use when search misses a known link. |
+| `list_nitter_instances` | Which mirrors are reachable right now. |
+
+Use `get_tweet` when you already have an X/Twitter/Nitter status link. Nitter's
+keyword search can miss a tweet that its status page still serves. Pass `url`
+(a full status URL) or `id` with `user` (needed for a raw numeric id). It
+sweeps public mirrors in parallel, so one dead or challenge-gated host does not
+block the rest, then checks mirror RSS feeds before a bounded browser pass.
 
 The server keeps one browser alive between calls, so the second search is much
 faster than the first. It also remembers which instances work.
+
+Both search tools take `timeout` in seconds (default 25, max 50); `get_tweet`
+takes `timeout` too (default 15, max 50). `search_metadata.instances_tried`
+keeps the per-mirror `error` reason, so you can see which mirrors failed and why.
 
 ## Option B: CLI
 
@@ -106,7 +122,7 @@ Set `with_stats=True` to collect likes, replies, retweets and views.
     "total": 10,
     "private_profile": false,
     "error": null,
-    "instances_tried": [{"url": "https://nitter.netbub.com", "ok": true, "method": "rss"}]
+    "instances_tried": [{"url": "https://nitter.netbub.com", "ok": true, "method": "rss", "error": null}]
   },
   "tweets": [
     {
@@ -135,15 +151,18 @@ Set `with_stats=True` to collect likes, replies, retweets and views.
 ## Error handling
 
 Read `search_metadata.error` first, then `instances_tried` to see why each mirror
-was dropped. The common ones:
+was dropped (every entry carries `error`, `status` and timing when available).
+The common ones:
 
 | Symptom | Meaning | What to do |
 |---------|---------|-----------|
 | `challenge` | Proof-of-work or Cloudflare gate | Retry; it clears once the browser solves it |
 | `rate limited` | Mirror exhausted its backend tokens | Wait, or let health memory skip it |
 | `Search is disabled` | Mirror turned search off | Use `--user` (timeline) instead |
-| `No results` | Terminal: bad handle, empty range, or deleted content | Widen the dates or check the handle |
-| `Every instance failed` | All candidates refused | `nitter-search --check` |
+| `No results` | Terminal for a user lookup: bad handle or protected content | Check the handle; for a keyword search widen dates |
+| Empty search | Every mirror answered with zero verified matches | Widen dates or use `get_tweet` for a known status URL |
+| `Every instance failed` | All candidates refused | Inspect `instances_tried[].error`, then pin a working mirror |
+| Timed out | The timeout budget ran out before a mirror answered | Raise `timeout` (max 50) or retry |
 
 ## Limits
 

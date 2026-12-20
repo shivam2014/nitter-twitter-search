@@ -64,8 +64,8 @@ Examples:
                          help="RSS only; fail instead of launching a browser")
     runtime.add_argument("--exclude-replies", action="store_true",
                          help="Drop replies from results")
-    runtime.add_argument("--timeout", type=float, default=90.0,
-                         help="Overall time budget in seconds (default: 90)")
+    runtime.add_argument("--timeout", type=float, default=30.0,
+                         help="Overall time budget in seconds (default: 30)")
     runtime.add_argument("--quiet", action="store_true", help="Suppress progress on stderr")
 
     maintenance = parser.add_argument_group("maintenance")

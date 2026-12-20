@@ -1,5 +1,6 @@
 """Orchestration: instance fallback, transport choice, result shaping."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -17,18 +18,38 @@ PROFILE = (FIXTURES / "profile.html").read_text()
 SEARCH_PAGE = (FIXTURES / "search.html").read_text()
 RSS = (FIXTURES / "user_rss.xml").read_text()
 CHALLENGE = "<html><title>Making sure you're not a bot!</title></html>"
+ANUBIS = (
+    "<html><head><title>Verifying you're not a bot</title></head>"
+    "<body>Verifying you're not a bot... please wait.</body></html>"
+)
 RATE_LIMITED = "<html><div class='error-panel'>Instance has no auth tokens, or is fully rate limited.</div></html>"
 NO_RESULTS = "<html><div class='error-panel'>No items found</div></html>"
+EMPTY_RSS = "<rss><channel><title>Search</title></channel></rss>"
+
+OPERATOR_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel><title>Search results</title>
+<item>
+  <title>3uFPSync is a new tool</title>
+  <link>https://b.example/qwerty__cs/status/2134273197235380471</link>
+  <guid>2134273197235380471</guid>
+  <pubDate>Sun, 20 Dec 2026 22:30:00 GMT</pubDate>
+  <description>&lt;p&gt;3uFPSync is a new tool&lt;/p&gt;</description>
+  <dc:creator>qwerty__cs</dc:creator>
+</item>
+</channel></rss>"""
 
 
 class FakeSession:
     def __init__(self, pages):
         self.pages = list(pages)
         self.urls = []
+        self.timeouts = []
         self.closed = False
 
     def fetch(self, url, timeout=None):
         self.urls.append(url)
+        self.timeouts.append(timeout)
         if not self.pages:
             raise TransportError("no more pages queued")
         page = self.pages.pop(0)
@@ -47,7 +68,9 @@ def no_health_writes(monkeypatch):
 
 def wire(monkeypatch, instances, http=None, session=None):
     monkeypatch.setattr(
-        search_module.instances_mod, "candidates", lambda override, limit=5: list(instances)
+        search_module.instances_mod,
+        "candidates",
+        lambda override, limit=5, **kwargs: list(instances),
     )
     if http is not None:
         monkeypatch.setattr(search_module, "http_get", http)
@@ -110,6 +133,44 @@ class TestTransportChoice:
         assert result["tweets"] == []
         assert session.urls == []
 
+    def test_query_uses_rss_before_browser(self, monkeypatch):
+        rss = OPERATOR_RSS
+        session = FakeSession([])
+        wire(monkeypatch, ["https://a.example"], http=lambda url, timeout=10: rss, session=session)
+        result = search(SearchRequest(query="3uFPSync", limit=5))
+        assert result["search_metadata"]["method"] == "rss"
+        assert [tweet["id"] for tweet in result["tweets"]] == ["2134273197235380471"]
+        assert session.urls == []
+
+    def test_empty_query_rss_falls_back_to_browser(self, monkeypatch):
+        session = FakeSession([SEARCH_PAGE])
+        calls = []
+        wire(
+            monkeypatch,
+            ["https://a.example"],
+            http=lambda url, timeout=10: calls.append(url) or EMPTY_RSS,
+            session=session,
+        )
+        result = search(SearchRequest(query="mars", limit=5))
+        assert calls, "RSS should be tried first"
+        assert result["search_metadata"]["method"] == "browser"
+        assert result["tweets"]
+
+    def test_browser_challenge_does_not_accept_empty_success(self, monkeypatch):
+        session = FakeSession([ANUBIS, PROFILE])
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            return OPERATOR_RSS
+
+        wire(monkeypatch, ["https://a.example"], http=http, session=session)
+        result = search(SearchRequest(query="3uFPSync", limit=5, with_stats=True))
+        # Browser is challenge-gated, so the RSS fallback must still be used.
+        assert result["search_metadata"]["method"] == "rss"
+        assert result["tweets"]
+        assert calls
+
 
 class TestFallback:
     def test_rate_limited_instance_is_skipped(self, monkeypatch):
@@ -147,8 +208,26 @@ class TestFallback:
         wire(monkeypatch, ["https://a.example", "https://b.example"], http=http, session=FakeSession([]))
         result = search(SearchRequest(user="NASA", query="moon", limit=3))
         # The first mirror had nothing; the second did, so this is a success.
-        assert len(calls) == 2
+        assert len(calls) >= 2
         assert result["tweets"]
+
+    def test_unfiltered_timeline_is_not_accepted_as_query_result(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            return RSS if "a.example" in url else OPERATOR_RSS
+
+        wire(
+            monkeypatch,
+            ["https://a.example", "https://b.example"],
+            http=http,
+            session=FakeSession([PROFILE]),
+        )
+        result = search(SearchRequest(query="3uFPSync", limit=5))
+        assert len(calls) >= 2
+        assert result["search_metadata"]["mirror_used"] == "https://b.example"
+        assert [tweet["id"] for tweet in result["tweets"]] == ["2134273197235380471"]
 
     def test_missing_account_is_terminal(self, monkeypatch):
         calls = []
@@ -162,6 +241,62 @@ class TestFallback:
         assert len(calls) == 1
         assert result["tweets"] == []
         assert "no results" in result["search_metadata"]["error"].lower()
+
+    def test_deadline_stops_before_next_instance(self, monkeypatch):
+        calls = []
+
+        def slow_http(url, timeout=10):
+            calls.append((url, timeout))
+            time.sleep(0.06)
+            raise TimeoutError("timed out")
+
+        session = FakeSession([])
+        wire(
+            monkeypatch,
+            ["https://a.example", "https://b.example"],
+            http=slow_http,
+            session=session,
+        )
+        result = search(SearchRequest(user="NASA", limit=3, timeout=0.05))
+        assert len(calls) == 1
+        assert result["tweets"] == []
+        assert result["search_metadata"]["status"] == "timeout"
+        assert "timed out" in result["search_metadata"]["error"].lower()
+
+    def test_empty_is_not_a_health_failure(self, monkeypatch):
+        health = []
+
+        def record(instance, ok, capability="timeline_rss", error=None):
+            health.append((instance, ok, capability, error))
+
+        monkeypatch.setattr(search_module.instances_mod, "record_result", record)
+        session = FakeSession([NO_RESULTS])
+        wire(
+            monkeypatch,
+            ["https://a.example"],
+            http=lambda url, timeout=10: EMPTY_RSS,
+            session=session,
+        )
+        result = search(SearchRequest(query="nothingmatches", limit=5))
+        assert result["tweets"] == []
+        assert result["search_metadata"]["status"] == "empty"
+        assert "no tweets found" in result["search_metadata"]["error"].lower()
+        assert health and all(ok for _, ok, _, _ in health)
+        assert {cap for _, _, cap, _ in health} == {"search_rss", "search_html"}
+
+    def test_browser_challenge_after_empty_rss_reports_challenge(self, monkeypatch):
+        session = FakeSession([ANUBIS])
+        wire(
+            monkeypatch,
+            ["https://a.example"],
+            http=lambda url, timeout=10: EMPTY_RSS,
+            session=session,
+        )
+        result = search(SearchRequest(query="nothingmatches", limit=5))
+        assert result["tweets"] == []
+        tried = result["search_metadata"]["instances_tried"]
+        assert tried[0]["status"] == "challenge"
+        assert "challenge" in tried[0]["error"].lower()
 
 
 class TestValidation:
@@ -207,13 +342,24 @@ class TestResultShaping:
     def test_metadata_contract(self, monkeypatch):
         wire(monkeypatch, ["https://a.example"], http=lambda url, timeout=10: RSS, session=FakeSession([]))
         metadata = search(SearchRequest(user="NASA", limit=2))["search_metadata"]
-        for key in ("user", "query", "since", "until", "timestamp", "mirror_used", "method", "total", "error"):
+        for key in (
+            "user", "query", "since", "until", "timestamp", "mirror_used",
+            "method", "total", "error", "status", "instances_tried",
+        ):
             assert key in metadata
         assert metadata["private_profile"] is False
 
     def test_unknown_instance_is_rejected_cleanly(self):
         result = search(SearchRequest(user="NASA", instances=["https://nitter.net/NASA"]))
         assert "host root" in result["search_metadata"]["error"]
+
+    def test_date_bounds_are_verified_locally(self, monkeypatch):
+        wire(monkeypatch, ["https://a.example"], http=lambda url, timeout=10: RSS, session=FakeSession([]))
+        result = search(
+            SearchRequest(user="NASA", since="2026-10-25", until="2026-10-25", limit=20)
+        )
+        assert result["tweets"]
+        assert all(tweet["date"].startswith("2026-10-25") for tweet in result["tweets"])
 
 
 class TestQueryVerification:
@@ -222,6 +368,11 @@ class TestQueryVerification:
 
     def test_rejects_partial_match(self):
         assert not search_module._matches_query({"text": "Mars rover landed"}, "mars helicopter")
+
+    def test_operator_query_matches_tweet_text(self):
+        assert search_module._matches_query(
+            {"text": "3uFPSync is a new tool"}, "from:qwerty__cs 3uFPSync"
+        )
 
     def test_empty_query_allows_everything(self):
         assert search_module._matches_query({"text": "anything at all"}, None)

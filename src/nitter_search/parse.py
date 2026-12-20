@@ -15,16 +15,32 @@ from bs4 import BeautifulSoup
 from .urls import extract_status_id, rewrite_host
 
 #: Snippets that mean an anti-bot challenge page was served instead of content.
+#: "gandalf" is intentionally not a bare marker: a tweet or username may contain
+#: the word. The real Gandalf gate is detected from its title or notice phrases.
 CHALLENGE_MARKERS = (
     "making sure you're not a bot",
     "making sure you&#39;re not a bot",
+    "making sure you are not a bot",
+    "making sure you’re not a bot",
+    "verifying you're not a bot",
+    "verifying you are not a bot",
+    "verifying you’re not a bot",
     "anubis",
-    "gandalf",
     "checking your browser",
     "just a moment",
     "cf-browser-verification",
     "ddos-guard",
     "please wait while we verify",
+    "enable javascript",
+    "proof of work",
+    "proof-of-work",
+    "gandalf is checking your connection",
+    "please wait while gandalf decides",
+    "prove you're human",
+    "prove you are human",
+    "prove you’re human",
+    "click the dog's nose",
+    "dogwaf",
 )
 
 #: Snippets that mean the instance answered, but with a refusal.
@@ -122,14 +138,67 @@ def parse_timestamp(raw: Optional[str]) -> Optional[str]:
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+_RSS_ITEM_RE = re.compile(r"<item(?:\s[^>]*)?>", re.IGNORECASE)
+_TWEET_BODY_SELECTORS = (".quote", ".tweet-content", ".tweet-body")
+
+
+def _normalise_marker_text(value: str) -> str:
+    """Lowercase and flatten notice text, unifying curly apostrophes."""
+    text = (value or "").lower()
+    text = text.replace("\u2019", "'").replace("\u2018", "'")
+    return re.sub(r"\s+", " ", text)
+
+
+def _is_gandalf_challenge(title_text: str, notice_text: str) -> bool:
+    """Detect the Gandalf gate without matching the word inside page content."""
+    title = _normalise_marker_text(title_text).strip(" .!-|")
+    if title == "gandalf" or title.startswith("gandalf is checking"):
+        return True
+    if "gandalf" in title and "checking your connection" in title:
+        return True
+    # Plain-text inputs have no <title> element, so their whole text acts as
+    # the title.  HTML pages with a real title only match the phrases above.
+    notice = _normalise_marker_text(notice_text).strip()
+    if not title_text and (
+        notice == "gandalf" or notice.startswith("gandalf is checking")
+    ):
+        return True
+    return False
+
+
 def classify_page(text: str) -> str:
     """Label a fetched page.
 
     Returns one of ``ok``, ``challenge``, ``ratelimited``, ``disabled``,
     ``protected``, ``missing`` (account gone) or ``empty`` (no matching posts).
     """
-    haystack = (text or "")[:20000].lower()
-    if any(marker in haystack for marker in CHALLENGE_MARKERS):
+    raw = text or ""
+
+    # Actual result items win over marker checks: words inside tweet bodies or
+    # RSS item descriptions must never turn a real feed into a challenge.
+    if _RSS_ITEM_RE.search(raw):
+        return "ok"
+    # An XML feed with no items is a valid empty answer, not an HTML notice
+    # page. Skipping the HTML parser also avoids XMLParsedAsHTMLWarning.
+    if raw.lstrip().lower().startswith(("<?xml", "<rss", "<feed", "<rdf")):
+        return "ok"
+
+    soup = BeautifulSoup(raw, "html.parser")
+    if soup.select_one(".timeline-item .tweet-content, .timeline-item .tweet-body"):
+        return "ok"
+
+    title_text = " ".join(
+        node.get_text(" ", strip=True) for node in soup.find_all("title")
+    )
+    for selector in _TWEET_BODY_SELECTORS:
+        for node in soup.select(selector):
+            node.decompose()
+    notice_text = soup.get_text(" ", strip=True)
+
+    haystack = _normalise_marker_text(f"{title_text} {notice_text}")
+    if _is_gandalf_challenge(title_text, notice_text) or any(
+        marker in haystack for marker in CHALLENGE_MARKERS
+    ):
         return "challenge"
     if any(marker in haystack for marker in RATE_LIMIT_MARKERS):
         return "ratelimited"

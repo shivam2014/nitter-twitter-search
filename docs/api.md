@@ -37,7 +37,7 @@ Extra keyword arguments map to `SearchRequest`:
 | `min_replies` | `None` | Minimum replies |
 | `include_replies` | `True` | Keep replies in timeline results |
 | `allow_browser` | `True` | `False` forces RSS-only |
-| `timeout` | `90` | Overall seconds across all instances |
+| `timeout` | `25` | Overall seconds across all instances |
 | `instances` | `None` | List of mirrors to try, in order |
 
 Returns `{"search_metadata": {...}, "tweets": [...]}`. See the README for the
@@ -66,8 +66,10 @@ Raises nothing for bad input: validation failures come back in
 | `nitter_search.parse.parse_html_timeline(html, instance)` | Parse rendered HTML |
 | `nitter_search.parse.parse_rss_feed(xml, instance)` | Parse a Nitter feed |
 | `nitter_search.parse.count_to_int("1.2K")` | `1200` |
-| `nitter_search.instances.discover(force=False)` | Instance records, best first |
-| `nitter_search.instances.check_all(limit=8)` | Live probe of mirrors |
+| `nitter_search.instances.discover(force=False, capabilities=[...])` | Instance records, best first |
+| `nitter_search.instances.check_all(limit=8)` | Live probe of timeline RSS and search RSS |
+| `nitter_search.status.get_tweet(url_or_id, user=None)` | Single tweet by status URL or id |
+| `nitter_search.query.matches_query(text, query)` | Local query verification |
 | `nitter_search.transport.BrowserSession()` | Reusable browser for many fetches |
 
 ## CLI
@@ -88,7 +90,7 @@ nitter-search [--user HANDLE] [--query TEXT] [options]
 | `--no-browser` | RSS only |
 | `--exclude-replies` | Drop replies |
 | `--instance` | Pin a mirror, repeatable |
-| `--timeout` | Overall seconds (default 90) |
+| `--timeout` | Overall seconds (default 30) |
 | `--json` | JSON document (default) |
 | `--ndjson` | One JSON tweet per line |
 | `--text` | Tweet text only |

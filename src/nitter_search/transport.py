@@ -30,6 +30,10 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
+#: Remaining budget at or below this is treated as exhausted. It avoids tiny
+#: wait slices that cannot advance the clock and would spin the polling loop.
+_BUDGET_EPSILON = 1e-6
+
 
 class TransportError(RuntimeError):
     """Network or browser failure that is worth retrying elsewhere."""
@@ -44,7 +48,13 @@ class BrowserUnavailable(TransportError):
 
 
 def http_get(url: str, timeout: float = 10.0) -> str:
-    """Fetch ``url`` with a browser-like User-Agent and return the body."""
+    """Fetch ``url`` with a browser-like User-Agent and return the body.
+
+    ``timeout`` bounds the whole request, including a mirror that trickles its
+    response body slowly, not just one socket operation.
+    """
+    import time
+
     request = urllib.request.Request(
         url,
         headers={
@@ -53,16 +63,38 @@ def http_get(url: str, timeout: float = 10.0) -> str:
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
+    started = time.monotonic()
+    deadline = started + max(0.05, float(timeout))
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=max(0.05, float(timeout))) as response:
             charset = response.headers.get_content_charset() or "utf-8"
-            return response.read().decode(charset, errors="replace")
+            chunks: list[bytes] = []
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TransportError(f"Timed out reading {url} after {timeout:.2f}s")
+                raw = getattr(getattr(response, "fp", None), "raw", None)
+                sock = getattr(raw, "_sock", None)
+                if sock is not None:
+                    try:
+                        sock.settimeout(max(0.05, remaining))
+                    except Exception:
+                        pass
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                if time.monotonic() > deadline:
+                    raise TransportError(f"Timed out reading {url} after {timeout:.2f}s")
+            return b"".join(chunks).decode(charset, errors="replace")
     except urllib.error.HTTPError as exc:
         if exc.code in (403, 429, 451):
             raise ChallengeBlocked(f"HTTP {exc.code} for {url}") from exc
         raise TransportError(f"HTTP {exc.code} for {url}") from exc
     except urllib.error.URLError as exc:
         raise TransportError(f"{getattr(exc, 'reason', exc)} for {url}") from exc
+    except TransportError:
+        raise
     except OSError as exc:
         raise TransportError(f"{exc} for {url}") from exc
 
@@ -226,7 +258,13 @@ class BrowserSession:
         Cookies and localStorage must survive between fetches: solving an
         instance's proof-of-work is the expensive part, and it is remembered in
         the context. Reusing one page also avoids a fresh context per request.
+        The context is recreated from the live browser when it is missing, for
+        example after a failed fetch recycled it, and after ``max_pages`` pages
+        have been served.
         """
+        if self._context is None or self._pages_served >= self.max_pages:
+            self._recycle()
+            self._ensure_context()
         if self._page is not None:
             try:
                 if not self._page.is_closed():
@@ -234,17 +272,38 @@ class BrowserSession:
             except Exception:
                 pass
             self._page = None
-        if self._context is None or self._pages_served >= self.max_pages:
-            self._recycle()
-        self._page = self._context.new_page()
-        self._page.set_default_timeout(self.page_timeout * 1000)
+        context = self._ensure_context()
+        try:
+            page = context.new_page()
+        except Exception as exc:
+            self.last_error = str(exc)
+            raise TransportError(f"Could not open a browser page: {exc}") from exc
+        try:
+            page.set_default_timeout(self.page_timeout * 1000)
+        except Exception:
+            pass
         if self.block_images:
             try:
-                self._page.route("**/*.{png,jpg,jpeg,gif,webp}", lambda route: route.abort())
+                page.route("**/*.{png,jpg,jpeg,gif,webp}", lambda route: route.abort())
             except Exception:
                 pass
+        self._page = page
         self._pages_served += 1
         return self._page
+
+    def _ensure_context(self):
+        """Return an active browser context, creating one if needed."""
+        if self._context is not None:
+            return self._context
+        if self._browser is None:
+            raise BrowserUnavailable("Browser is not started")
+        try:
+            self._context = self._browser.new_context()
+        except Exception as exc:
+            self.last_error = str(exc)
+            raise TransportError(f"Could not create browser context: {exc}") from exc
+        self._pages_served = 0
+        return self._context
 
     def _recycle(self) -> None:
         """Drop the page and context, keeping the browser process."""
@@ -262,20 +321,48 @@ class BrowserSession:
             self._context = None
         self._pages_served = 0
 
+    def _read_title(self, page) -> str:
+        try:
+            return page.title() or ""
+        except Exception as exc:
+            self.last_error = str(exc)
+            return ""
+
+    def _read_content(self, page) -> str:
+        try:
+            return page.content() or ""
+        except Exception as exc:
+            self.last_error = str(exc)
+            return ""
+
+    def _pause(self, page, interval_ms: float, deadline: float) -> None:
+        """Sleep briefly, never past ``deadline``."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        wait_ms = min(float(interval_ms), remaining * 1000.0)
+        if wait_ms <= 0:
+            return
+        try:
+            page.wait_for_timeout(wait_ms)
+        except Exception as exc:
+            self.last_error = str(exc)
+
     def _await_content(self, page, timeout: float) -> str:
-        """Wait for a challenge to clear, then report what arrived."""
-        deadline = time.monotonic() + timeout
+        """Wait for a challenge to clear, then report what arrived.
+
+        ``timeout`` is the remaining wall-clock budget in seconds. Every pause
+        is capped to the deadline, so this never sleeps past it.
+        """
         started = time.monotonic()
+        budget = max(0.0, float(timeout))
+        deadline = started + budget
         saw_challenge = False
-        while time.monotonic() < deadline:
-            try:
-                title = page.title() or ""
-            except Exception as exc:
-                self.last_error = str(exc)
-                title = ""
+        while deadline - time.monotonic() > _BUDGET_EPSILON:
+            title = self._read_title(page)
             if classify_page(title) == "challenge":
                 saw_challenge = True
-                page.wait_for_timeout(400)
+                self._pause(page, 400, deadline)
                 continue
             try:
                 has_timeline = page.query_selector(".timeline-item") is not None
@@ -286,13 +373,13 @@ class BrowserSession:
                 )
             except Exception as exc:
                 self.last_error = str(exc)
-                page.wait_for_timeout(250)
+                self._pause(page, 250, deadline)
                 continue
             if has_timeline or has_notice:
-                body = page.content()
+                body = self._read_content(page)
                 if classify_page(body) == "challenge":
                     saw_challenge = True
-                    page.wait_for_timeout(400)
+                    self._pause(page, 400, deadline)
                     continue
                 return body
 
@@ -306,36 +393,95 @@ class BrowserSession:
                     has_text = page.evaluate(
                         "() => document.body ? document.body.innerText.trim().length : 0"
                     )
-                except Exception:
+                except Exception as exc:
+                    self.last_error = str(exc)
                     loaded, has_text = False, 0
                 if loaded and has_text:
-                    body = page.content()
-                    if classify_page(body) != "challenge":
-                        return body
-                    saw_challenge = True
-            page.wait_for_timeout(250)
+                    body = self._read_content(page)
+                    if classify_page(body) == "challenge":
+                        saw_challenge = True
+                        self._pause(page, 400, deadline)
+                        continue
+                    return body
+            self._pause(page, 250, deadline)
 
-        body = ""
-        try:
-            body = page.content()
-        except Exception:
-            pass
-        if saw_challenge or classify_page(body) == "challenge":
-            raise ChallengeBlocked("Anti-bot challenge did not clear")
-        if body:
-            return body
-        raise TransportError("Timed out waiting for page content")
+        body = self._read_content(page)
+        title = self._read_title(page)
+        has_challenge = classify_page(body) == "challenge" or classify_page(title) == "challenge"
+        if has_challenge or (saw_challenge and not body and not title):
+            raise ChallengeBlocked(
+                f"Anti-bot challenge did not clear within {budget:.2f}s"
+            )
+        raise TransportError(
+            f"Timed out waiting for page content after {budget:.2f}s "
+            "(timeout budget exhausted)"
+        )
+
+    def _total_budget(self, timeout: Optional[float]) -> float:
+        """Return the total fetch budget in seconds.
+
+        An explicit ``timeout`` is used as-is. When it is omitted, the budget
+        is ``page_timeout + challenge_timeout`` (25 + 15 = 40 seconds by
+        default).
+        """
+        if timeout is not None:
+            return max(0.0, float(timeout))
+        return max(0.0, self.page_timeout) + max(0.0, self.challenge_timeout)
 
     def fetch(self, url: str, timeout: Optional[float] = None) -> str:
-        """Load ``url`` in the browser and return the rendered HTML."""
+        """Load ``url`` in the browser and return the rendered HTML.
+
+        ``timeout`` is the total wall-clock budget for this fetch: browser
+        startup (on first use), navigation and waiting for the challenge/content
+        together. When omitted, the budget is ``page_timeout +
+        challenge_timeout``. Exceeding it raises :class:`TransportError`, or
+        :class:`ChallengeBlocked` when an anti-bot challenge never clears.
+        """
+        budget = self._total_budget(timeout)
+        deadline = time.monotonic() + budget
+        self.last_error = None
+        if budget <= _BUDGET_EPSILON:
+            self.last_error = f"Timed out loading {url} after {budget:.2f}s (timeout budget exhausted)"
+            raise TransportError(self.last_error)
         self.start()
-        page = self._new_page()
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=self.page_timeout * 1000)
+            remaining = deadline - time.monotonic()
+            if remaining <= _BUDGET_EPSILON:
+                raise TransportError(
+                    f"Timed out loading {url} after {budget:.2f}s "
+                    "(timeout budget exhausted)"
+                )
+            page = self._new_page()
+            remaining = deadline - time.monotonic()
+            if remaining <= _BUDGET_EPSILON:
+                raise TransportError(
+                    f"Timed out loading {url} after {budget:.2f}s "
+                    "(timeout budget exhausted)"
+                )
+            nav_budget = min(max(0.0, self.page_timeout), remaining)
+            nav_timeout_ms = max(1, int(nav_budget * 1000))
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
+            except Exception as exc:
+                self.last_error = str(exc)
+                if time.monotonic() >= deadline or "timeout" in str(exc).lower():
+                    raise TransportError(
+                        f"Timed out loading {url} after {budget:.2f}s "
+                        f"(timeout budget exhausted): {exc}"
+                    ) from exc
+                raise TransportError(f"Navigation failed for {url}: {exc}") from exc
+            remaining = deadline - time.monotonic()
+            if remaining <= _BUDGET_EPSILON:
+                raise TransportError(
+                    f"Timed out waiting for content from {url} after {budget:.2f}s "
+                    "(timeout budget exhausted)"
+                )
+            return self._await_content(page, remaining)
         except Exception as exc:
-            self.last_error = str(exc)
-            raise TransportError(f"Navigation failed for {url}: {exc}") from exc
-        return self._await_content(page, timeout or self.challenge_timeout)
+            if self.last_error is None:
+                self.last_error = str(exc)
+            self._recycle()
+            raise
 
 
 _default_session: Optional[BrowserSession] = None

@@ -1,5 +1,7 @@
 """Parsing of Nitter HTML pages and RSS feeds, against captured fixtures."""
 
+from pathlib import Path
+
 import pytest
 
 from nitter_search.parse import (
@@ -14,6 +16,7 @@ from nitter_search.parse import (
 )
 
 INSTANCE = "https://nitter.jaydenha.uk"
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class TestCounts:
@@ -140,8 +143,89 @@ class TestClassification:
     def test_challenge_page(self, challenge_html):
         assert classify_page(challenge_html) == "challenge"
 
+    def test_anubis_challenge_page(self):
+        html = (FIXTURES / "challenge_anubis.html").read_text()
+        assert classify_page(html) == "challenge"
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Verifying you're not a bot",
+            "verifying you are not a bot",
+            "Verifying you’re not a bot",
+            "Checking your browser",
+            "Just a moment...",
+            "Please enable JavaScript",
+            "Proof of work challenge",
+        ],
+    )
+    def test_challenge_title_variants(self, title):
+        assert classify_page(f"<html><head><title>{title}</title></head><body></body></html>") == "challenge"
+
+    def test_gandalf_title_is_challenge(self):
+        assert classify_page("<html><head><title>Gandalf</title></head><body></body></html>") == "challenge"
+        assert (
+            classify_page(
+                "<html><head><title>Gandalf is checking your connection</title></head><body></body></html>"
+            )
+            == "challenge"
+        )
+
+    def test_gandalf_word_in_timeline_does_not_trigger_challenge(self, profile_html):
+        risky = profile_html.replace(
+            "We are not slowing down.",
+            "We are not slowing down: search has been disabled, fully rate limited, "
+            "Gandalf is checking your connection, no results, user not found.",
+            1,
+        )
+        assert "search has been disabled" in risky
+        assert classify_page(risky) == "ok"
+        assert len(parse_html_timeline(risky, INSTANCE)) == 20
+
+    def test_risky_words_in_removed_tweet_body_do_not_trigger(self):
+        body = (
+            "<html><head><title>Search (mars) | nitter</title></head><body>"
+            "<div class='timeline-item'><div class='tweet-body'>"
+            "<div class='tweet-content'>Gandalf says search has been disabled and "
+            "we are fully rate limited</div></div></div>"
+            "<div class='error-panel'>No results</div></body></html>"
+        )
+        # It has an actual timeline item, so it is ok despite notice-like words.
+        assert classify_page(body) == "ok"
+        # Without the item wrapper, the tweet body is still stripped from notice text.
+        fragment = (
+            "<html><head><title>Search (mars) | nitter</title></head><body>"
+            "<div class='tweet-body'><div class='tweet-content'>Gandalf says search "
+            "has been disabled and we are fully rate limited</div></div>"
+            "<div class='error-panel'>No results</div></body></html>"
+        )
+        assert classify_page(fragment) == "empty"
+
+    def test_timeline_item_with_tweet_body_only_is_ok(self):
+        html = (
+            "<html><head><title>Search (mars) | nitter</title></head><body>"
+            "<div class='timeline-item'><div class='tweet-body'>"
+            "A real tweet mentioning Gandalf and rate limited search</div></div></body></html>"
+        )
+        assert classify_page(html) == "ok"
+
+    def test_rss_with_risky_words_is_ok(self, user_rss):
+        risky = user_rss.replace(
+            "Have you put up your Halloween decor?",
+            "Have you put up your Halloween decor? search has been disabled, "
+            "fully rate limited, Gandalf is checking your connection, no results",
+            1,
+        )
+        assert "search has been disabled" in risky
+        assert classify_page(risky) == "ok"
+        assert len(parse_rss_feed(risky, "https://nitter.netbub.com")) == 20
+
     def test_rate_limited_page(self):
         body = "<div class='error-panel'>Instance has no auth tokens, or is fully rate limited.</div>"
+        assert classify_page(body) == "ratelimited"
+
+    def test_rate_limited_notice_page(self):
+        body = "<html><head><title>Nitter</title></head><body><div class='error-panel'>Instance is fully rate limited.</div></body></html>"
         assert classify_page(body) == "ratelimited"
 
     def test_disabled_search(self):
@@ -152,6 +236,14 @@ class TestClassification:
 
     def test_not_found(self):
         assert classify_page("<span>User not found</span>") == "missing"
+
+    def test_no_results_search_page_is_empty(self):
+        body = "<html><head><title>Search (nope) | nitter</title></head><body><div class='error-panel'>No results</div></body></html>"
+        assert classify_page(body) == "empty"
+
+    def test_dogwaf_challenge_is_detected(self):
+        body = "<html><head><title>Prove You're Human</title></head><body>Prove You're Human Click the dog's NOSE</body></html>"
+        assert classify_page(body) == "challenge"
 
     def test_normal_page(self, profile_html):
         assert classify_page(profile_html) == "ok"

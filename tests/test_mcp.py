@@ -39,6 +39,13 @@ class TestHandshake:
         response = handle(rpc("initialize", {}))
         assert response["result"]["protocolVersion"]
 
+    def test_instructions_mention_get_tweet_timeout_and_errors(self):
+        response = handle(rpc("initialize", {}))
+        instructions = response["result"]["instructions"]
+        assert "get_tweet" in instructions
+        assert "timeout" in instructions.lower()
+        assert "instances_tried" in instructions
+
     def test_notifications_get_no_response(self):
         assert handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
@@ -50,7 +57,7 @@ class TestToolCatalog:
     def test_lists_all_tools(self):
         tools = handle(rpc("tools/list"))["result"]["tools"]
         names = [tool["name"] for tool in tools]
-        assert names == ["search_tweets", "user_tweets", "list_nitter_instances"]
+        assert names == ["search_tweets", "user_tweets", "get_tweet", "list_nitter_instances"]
 
     def test_schemas_are_objects(self):
         for tool in TOOLS:
@@ -63,6 +70,108 @@ class TestToolCatalog:
 
     def test_user_tweets_requires_user(self):
         assert TOOLS[1]["inputSchema"]["required"] == ["user"]
+
+    def test_search_and_user_tweets_have_timeout_schema(self):
+        for index in (0, 1):
+            timeout = TOOLS[index]["inputSchema"]["properties"]["timeout"]
+            assert timeout["type"] == "number"
+            assert timeout["minimum"] == 1
+            assert timeout["maximum"] == 50
+            assert timeout["default"] == 25
+
+    def test_get_tweet_schema(self):
+        tool = next(item for item in TOOLS if item["name"] == "get_tweet")
+        assert "search" in tool["description"].lower()
+        schema = tool["inputSchema"]
+        assert schema["anyOf"] == [{"required": ["url"]}, {"required": ["id"]}]
+        properties = schema["properties"]
+        for key in ("url", "id", "user", "instance", "timeout"):
+            assert key in properties
+        timeout = properties["timeout"]
+        assert timeout["type"] == "number"
+        assert timeout["minimum"] == 1
+        assert timeout["maximum"] == 50
+        assert timeout["default"] == 15
+
+    def test_descriptions_mention_instances_tried_errors(self):
+        search = TOOLS[0]["description"]
+        user = TOOLS[1]["description"]
+        assert "instances_tried" in search
+        assert "timeout" in search.lower()
+        assert "instances_tried" in user
+        assert "timeout" in user.lower()
+
+
+class TestTrim:
+    def test_keeps_error_and_optional_fields(self):
+        long_error = "e" * 600
+        payload = {
+            "search_metadata": {
+                "user": "NASA",
+                "instances_tried": [
+                    {
+                        "url": "https://a.example",
+                        "ok": False,
+                        "method": None,
+                        "error": long_error,
+                        "status": "challenge",
+                        "http_status": 403,
+                        "tweets": 0,
+                        "elapsed_ms": 123,
+                        "ignored": "drop me",
+                    },
+                    {
+                        "url": "https://b.example",
+                        "ok": True,
+                        "method": "rss",
+                        "error": None,
+                    },
+                ],
+            },
+            "tweets": [{"id": "1"}],
+        }
+        trimmed = mcp._trim(payload)
+        tried = trimmed["search_metadata"]["instances_tried"]
+        first = tried[0]
+        assert first["url"] == "https://a.example"
+        assert first["ok"] is False
+        assert first["method"] is None
+        assert first["error"].startswith("eee")
+        assert len(first["error"]) <= 240
+        assert first["status"] == "challenge"
+        assert first["http_status"] == 403
+        assert first["tweets"] == 0
+        assert first["elapsed_ms"] == 123
+        assert "ignored" not in first
+        second = tried[1]
+        assert second["url"] == "https://b.example"
+        assert second["ok"] is True
+        assert second["method"] == "rss"
+        assert second["error"] is None
+        assert trimmed["tweets"] == [{"id": "1"}]
+        assert trimmed["search_metadata"]["user"] == "NASA"
+
+    def test_missing_error_is_kept_as_null(self):
+        payload = {
+            "search_metadata": {
+                "instances_tried": [{"url": "https://a.example", "ok": False, "method": None}]
+            },
+            "tweets": [],
+        }
+        entry = mcp._trim(payload)["search_metadata"]["instances_tried"][0]
+        assert "error" in entry and entry["error"] is None
+
+    def test_non_string_error_is_stringified(self):
+        payload = {
+            "search_metadata": {
+                "instances_tried": [
+                    {"url": "https://a.example", "ok": False, "method": None, "error": ValueError("bad")}
+                ]
+            },
+            "tweets": [],
+        }
+        entry = mcp._trim(payload)["search_metadata"]["instances_tried"][0]
+        assert "bad" in entry["error"]
 
 
 class TestToolCalls:
@@ -77,6 +186,23 @@ class TestToolCalls:
         assert result["isError"] is False
         assert json.loads(result["content"][0]["text"])["received"] == "user_tweets"
         assert result["structuredContent"]["args"] == {"user": "NASA"}
+
+    def test_get_tweet_round_trip(self, monkeypatch):
+        sentinel = {"search_metadata": {"id": "123"}, "tweet": {"id": "123"}}
+        monkeypatch.setattr(mcp.status, "get_tweet", lambda *a, **k: sentinel)
+        response = handle(
+            rpc(
+                "tools/call",
+                {
+                    "name": "get_tweet",
+                    "arguments": {"url": "https://x.com/user/status/123"},
+                },
+            )
+        )
+        result = response["result"]
+        assert result["isError"] is False
+        assert result["structuredContent"] == sentinel
+        assert json.loads(result["content"][0]["text"]) == sentinel
 
     def test_validation_error_is_reported_not_raised(self):
         response = handle(
@@ -102,6 +228,81 @@ class TestToolCalls:
     def test_missing_tool_name(self):
         response = handle(rpc("tools/call", {"arguments": {}}))
         assert response["error"]["code"] == -32602
+
+
+class TestTimeoutPassing:
+    @pytest.fixture
+    def captured_search(self, monkeypatch):
+        captured = {}
+
+        class DummyRequest:
+            def __init__(self, **kwargs):
+                captured.clear()
+                captured.update(kwargs)
+
+        monkeypatch.setattr(mcp, "SearchRequest", DummyRequest)
+        monkeypatch.setattr(
+            mcp, "search", lambda req: {"search_metadata": {"instances_tried": []}, "tweets": []}
+        )
+        return captured
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            (None, 25.0),
+            (12, 12.0),
+            (50, 50.0),
+            (99, 50.0),
+            (0, 1.0),
+            (-5, 1.0),
+            ("7.5", 7.5),
+        ],
+    )
+    def test_search_timeout_is_clamped(self, captured_search, raw, expected):
+        args = {"query": "mars"}
+        if raw is not None:
+            args["timeout"] = raw
+        mcp.call_tool("search_tweets", args)
+        assert captured_search["timeout"] == expected
+
+    def test_user_tweets_timeout_is_clamped(self, captured_search):
+        mcp.call_tool("user_tweets", {"user": "NASA", "timeout": 100})
+        assert captured_search["timeout"] == 50.0
+        mcp.call_tool("user_tweets", {"user": "NASA"})
+        assert captured_search["timeout"] == 25.0
+
+    @pytest.mark.parametrize(
+        "args,expected_ref,expected_timeout",
+        [
+            ({"url": "https://x.com/u/status/123"}, "https://x.com/u/status/123", 15.0),
+            ({"id": "123", "user": "NASA"}, "123", 15.0),
+            ({"id": 123, "user": "NASA", "timeout": 99}, "123", 50.0),
+            ({"id": "123", "user": "NASA", "timeout": 0}, "123", 1.0),
+            (
+                {"url": "https://x.com/u/status/123", "id": "999", "timeout": 9},
+                "https://x.com/u/status/123",
+                9.0,
+            ),
+        ],
+    )
+    def test_get_tweet_dispatch_and_timeout(
+        self, monkeypatch, args, expected_ref, expected_timeout
+    ):
+        captured = {}
+        sentinel = {"search_metadata": {"id": "123"}, "tweet": {"id": "123"}}
+
+        def fake_get_tweet(url_or_id, **kwargs):
+            captured["url_or_id"] = url_or_id
+            captured.update(kwargs)
+            return sentinel
+
+        monkeypatch.setattr(mcp.status, "get_tweet", fake_get_tweet)
+        result = mcp.call_tool("get_tweet", args)
+        assert result is sentinel
+        assert captured["url_or_id"] == expected_ref
+        assert captured["timeout"] == expected_timeout
+        assert captured["user"] == args.get("user")
+        assert captured["instance"] == args.get("instance")
 
 
 class TestProtocolErrors:

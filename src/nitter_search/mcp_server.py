@@ -26,6 +26,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from . import instances as instances_mod
+from . import status
 from .search import SearchRequest, search
 from .transport import get_default_session, shutdown_default_session
 from .urls import ValidationError
@@ -34,6 +35,11 @@ SERVER_NAME = "nitter-twitter-search"
 SERVER_VERSION = "2.0.0"
 DEFAULT_PROTOCOL = "2025-06-18"
 IDLE_SHUTDOWN = 600.0
+DEFAULT_SEARCH_TIMEOUT = 25.0
+DEFAULT_STATUS_TIMEOUT = 15.0
+MIN_TOOL_TIMEOUT = 1.0
+MAX_TOOL_TIMEOUT = 50.0
+ERROR_LIMIT = 240
 
 TOOLS: List[Dict[str, Any]] = [
     {
@@ -42,7 +48,9 @@ TOOLS: List[Dict[str, Any]] = [
             "Search public Twitter/X posts through Nitter mirrors. Scopes to a user "
             "when 'user' is given, otherwise searches globally. Returns tweets with "
             "text, date, URL and (when with_stats is true) engagement counts. "
-            "Automatically falls back across healthy instances."
+            "Automatically falls back across healthy instances. The timeout "
+            "argument (seconds, default 25, max 50) bounds the whole call. Check "
+            "search_metadata.instances_tried for per-mirror error reasons."
         ),
         "inputSchema": {
             "type": "object",
@@ -79,6 +87,13 @@ TOOLS: List[Dict[str, Any]] = [
                     "type": "string",
                     "description": "Pin one Nitter instance URL instead of auto-selecting",
                 },
+                "timeout": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 25,
+                    "description": "Overall time budget in seconds (default 25, max 50)",
+                },
             },
             "anyOf": [{"required": ["query"]}, {"required": ["user"]}],
         },
@@ -87,7 +102,9 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "user_tweets",
         "description": (
             "Get a user's recent tweets, newest first. Faster than search_tweets "
-            "because it uses the timeline feed."
+            "because it uses the timeline feed. The timeout argument (seconds, "
+            "default 25, max 50) bounds the call; search_metadata.instances_tried "
+            "carries per-mirror error reasons."
         ),
         "inputSchema": {
             "type": "object",
@@ -96,8 +113,54 @@ TOOLS: List[Dict[str, Any]] = [
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
                 "with_stats": {"type": "boolean", "description": "Collect engagement counts"},
                 "instance": {"type": "string", "description": "Pin one instance URL"},
+                "timeout": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 25,
+                    "description": "Overall time budget in seconds (default 25, max 50)",
+                },
             },
             "required": ["user"],
+        },
+    },
+    {
+        "name": "get_tweet",
+        "description": (
+            "Fetch one tweet by a known X/Twitter/Nitter status URL or numeric status "
+            "id. Preferred when you already have a link and search_tweets misses the "
+            "tweet, because keyword search does not cover every status page. Accepts "
+            "a URL, or an id with user. The optional timeout argument (seconds, "
+            "default 15, max 50) bounds the lookup."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "Full status URL, e.g. https://x.com/user/status/123",
+                },
+                "id": {
+                    "type": "string",
+                    "description": "Numeric status id; requires user unless a URL is given",
+                },
+                "user": {
+                    "type": "string",
+                    "description": "Twitter username without @, needed with a raw status id",
+                },
+                "instance": {
+                    "type": "string",
+                    "description": "Pin one Nitter instance URL instead of auto-selecting",
+                },
+                "timeout": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 15,
+                    "description": "Overall time budget in seconds (default 15, max 50)",
+                },
+            },
+            "anyOf": [{"required": ["url"]}, {"required": ["id"]}],
         },
     },
     {
@@ -128,14 +191,42 @@ def _trim(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Keep tool results small enough to stay useful in a context window."""
     metadata = dict(payload.get("search_metadata") or {})
     tried = metadata.get("instances_tried") or []
-    metadata["instances_tried"] = [
-        {"url": item.get("url"), "ok": item.get("ok"), "method": item.get("method")}
-        for item in tried
-    ]
+    trimmed = []
+    for item in tried:
+        if not isinstance(item, dict):
+            continue
+        entry = {
+            "url": item.get("url"),
+            "ok": item.get("ok"),
+            "method": item.get("method"),
+        }
+        error = item.get("error")
+        if error is not None and not isinstance(error, str):
+            error = str(error)
+        if error is not None and len(error) > ERROR_LIMIT:
+            error = error[: ERROR_LIMIT - 3] + "..."
+        entry["error"] = error
+        for key in ("status", "http_status", "tweets", "elapsed_ms"):
+            if key in item:
+                entry[key] = item[key]
+        trimmed.append(entry)
+    metadata["instances_tried"] = trimmed
     return {
         "search_metadata": metadata,
         "tweets": payload.get("tweets", []),
     }
+
+
+def _clamp_timeout(raw: Any, default: float) -> float:
+    if raw is None:
+        return float(default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return float(default)
+    if value != value:  # NaN
+        return float(default)
+    return max(MIN_TOOL_TIMEOUT, min(MAX_TOOL_TIMEOUT, value))
 
 
 def _run_search(arguments: Dict[str, Any], *, force_user_only: bool = False) -> Dict[str, Any]:
@@ -156,6 +247,7 @@ def _run_search(arguments: Dict[str, Any], *, force_user_only: bool = False) -> 
         min_replies=arguments.get("min_replies"),
         instances=[arguments["instance"]] if arguments.get("instance") else None,
         with_stats=bool(arguments.get("with_stats")),
+        timeout=_clamp_timeout(arguments.get("timeout"), DEFAULT_SEARCH_TIMEOUT),
     )
     return _trim(search(request))
 
@@ -166,6 +258,18 @@ def call_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         return _run_search(arguments)
     if name == "user_tweets":
         return _run_search(arguments, force_user_only=True)
+    if name == "get_tweet":
+        reference = arguments.get("url")
+        if reference is None or str(reference).strip() == "":
+            reference = arguments.get("id")
+        if reference is None:
+            reference = ""
+        return status.get_tweet(
+            str(reference),
+            user=arguments.get("user"),
+            instance=arguments.get("instance"),
+            timeout=_clamp_timeout(arguments.get("timeout"), DEFAULT_STATUS_TIMEOUT),
+        )
     if name == "list_nitter_instances":
         if arguments.get("probe"):
             results = instances_mod.check_all(
@@ -213,7 +317,12 @@ def handle(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "instructions": (
                     "Search public X/Twitter posts via Nitter. Prefer user_tweets for "
                     "a person's timeline; use search_tweets for keyword or date-scoped "
-                    "searches. Set with_stats=true only when engagement counts matter."
+                    "searches; use get_tweet for a known status URL or id because "
+                    "keyword search can miss tweets. Set with_stats=true only when "
+                    "engagement counts matter. Calls honour the timeout argument "
+                    "(search default 25s, get_tweet default 15s, max 50s). On "
+                    "failure, search_metadata.instances_tried carries per-mirror "
+                    "error reasons."
                 ),
             }
         )

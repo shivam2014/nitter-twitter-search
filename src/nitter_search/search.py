@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import instances as instances_mod
 from .parse import (
@@ -15,6 +15,7 @@ from .parse import (
     parse_html_timeline,
     parse_rss_feed,
 )
+from .query import matches_query
 from .transport import (
     BrowserSession,
     ChallengeBlocked,
@@ -33,6 +34,10 @@ from .urls import (
 )
 
 MAX_PAGES = 5
+DEFAULT_TIMEOUT = 25.0
+RSS_TIMEOUT = 4.0
+BROWSER_ATTEMPT_TIMEOUT = 8.0
+BROWSER_STATS_TIMEOUT = 15.0
 
 
 class NoResults(TransportError):
@@ -52,11 +57,11 @@ class SearchRequest:
     min_faves: Optional[int] = None
     min_retweets: Optional[int] = None
     min_replies: Optional[int] = None
-    instances: Optional[Iterable[str]] = None
+    instances: Optional[List[str]] = None
     with_stats: bool = False
     allow_browser: bool = True
     include_replies: bool = True
-    timeout: float = 90.0
+    timeout: float = DEFAULT_TIMEOUT
     browser: Optional[BrowserSession] = None
 
     def validate(self) -> "SearchRequest":
@@ -71,6 +76,11 @@ class SearchRequest:
         if self.limit is None:
             self.limit = 20
         self.limit = max(0, int(self.limit))
+        try:
+            self.timeout = float(self.timeout)
+        except (TypeError, ValueError):
+            self.timeout = DEFAULT_TIMEOUT
+        self.timeout = max(0.05, min(self.timeout, 300.0))
         return self
 
 
@@ -110,21 +120,11 @@ def _dedupe(tweets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _matches_query(tweet: Any, query: Optional[str]) -> bool:
-    """True when every meaningful token of ``query`` appears in the tweet text.
-
-    Some mirrors answer a search URL with an unfiltered timeline when their
-    backend tokens are missing. Verifying locally costs nothing and stops
-    unrelated tweets from being returned as search results.
-    """
+    """Backwards-compatible wrapper around :func:`nitter_search.query.matches_query`."""
     if not query:
         return True
-    tokens = [token.strip('"').lower() for token in query.split()]
-    tokens = [token for token in tokens if len(token) > 1]
-    if not tokens:
-        return True
     raw = tweet.get("text") if isinstance(tweet, dict) else tweet
-    haystack = str(raw or "").lower()
-    return all(token in haystack for token in tokens)
+    return matches_query(str(raw or ""), query)
 
 
 def _sort_newest_first(tweets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -152,100 +152,331 @@ def _url_for(
     )
 
 
-def _fetch_rss(request: SearchRequest, instance: str) -> List[Dict[str, Any]]:
-    payload = http_get(_url_for(request, instance, rss=True), timeout=15)
-    state = classify_page(payload)
-    if state == "challenge":
-        raise ChallengeBlocked("RSS endpoint is challenge-gated")
-    if state == "ratelimited":
-        raise TransportError("Instance is rate limited")
-    if state == "disabled":
-        raise TransportError("Search is disabled on this instance")
-    if state == "missing":
-        raise NoResults("Account not found on this instance")
+@dataclass
+class Outcome:
+    """Result of one transport attempt against one instance."""
+
+    method: str
+    status: str
+    tweets: List[Dict[str, Any]] = field(default_factory=list)
+    error: Optional[str] = None
+    elapsed_ms: int = 0
+
+
+def _capability(request: SearchRequest, method: str) -> str:
+    kind = "search" if request.query else "timeline"
+    transport = "html" if method == "browser" else "rss"
+    return f"{kind}_{transport}"
+
+
+def _classify_error(exc: BaseException) -> str:
+    text = str(exc).lower()
+    if isinstance(exc, ChallengeBlocked) or "challenge" in text or "http 403" in text or "http 429" in text:
+        return "challenge"
+    if "timeout" in text or "timed out" in text:
+        return "timeout"
+    if "rate" in text:
+        return "ratelimited"
+    if "disabled" in text:
+        return "disabled"
+    return "error"
+
+
+def _state_outcome(request: SearchRequest, method: str, state: str, detail: str = "") -> Outcome:
+    if state == "ok":
+        return Outcome(method=method, status="ok")
     if state == "empty":
-        raise TransportError("Instance returned no items")
-    if state == "protected":
-        raise NoResults("Account is protected")
-    return parse_rss_feed(payload, instance)
+        return Outcome(method=method, status="empty")
+    messages = {
+        "challenge": "Instance is challenge-gated",
+        "ratelimited": "Instance is rate limited",
+        "disabled": "Search is disabled on this instance",
+        "missing": "Account not found on this instance",
+        "protected": "Account is protected",
+    }
+    if state in messages:
+        return Outcome(
+            method=method,
+            status=state,
+            error=detail or messages[state],
+        )
+    return Outcome(method=method, status="error", error=detail or state or "unknown page state")
+
+
+def _filter_tweets(request: SearchRequest, tweets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not request.query:
+        return tweets
+    return [tweet for tweet in tweets if matches_query(str(tweet.get("text") or ""), request.query)]
+
+
+def _filter_dates(request: SearchRequest, tweets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Apply date bounds locally when the instance returns ISO timestamps."""
+    if not request.since and not request.until:
+        return tweets
+    since = f"{request.since}T00:00:00Z" if request.since else None
+    until = f"{request.until}T23:59:59.999999Z" if request.until else None
+    kept: List[Dict[str, Any]] = []
+    for tweet in tweets:
+        stamp = tweet.get("date")
+        if not stamp:
+            kept.append(tweet)
+            continue
+        if since and stamp < since:
+            continue
+        if until and stamp > until:
+            continue
+        kept.append(tweet)
+    return kept
+
+
+def _verify_tweets(request: SearchRequest, tweets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return _filter_dates(request, _filter_tweets(request, tweets))
+
+
+def _fetch_rss(request: SearchRequest, instance: str, budget: float) -> Outcome:
+    started = time.monotonic()
+    try:
+        payload = http_get(_url_for(request, instance, rss=True), timeout=budget)
+    except Exception as exc:  # noqa: BLE001 - mapped into an outcome
+        status = _classify_error(exc)
+        return Outcome("rss", status, error=str(exc), elapsed_ms=int((time.monotonic() - started) * 1000))
+
+    state = classify_page(payload)
+    if state != "ok":
+        outcome = _state_outcome(request, "rss", state)
+        outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
+        return outcome
+
+    tweets = parse_rss_feed(payload, instance)
+    if not tweets and ".timeline-item" in payload:
+        # A few mirrors serve rendered HTML for /rss URLs; parse it instead
+        # of throwing away a valid response.
+        tweets = parse_html_timeline(payload, instance, include_replies=request.include_replies)
+    tweets = _verify_tweets(request, tweets)
+    outcome = Outcome("rss", "ok" if tweets else "empty", tweets=tweets)
+    outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
+    return outcome
 
 
 def _fetch_browser(
-    request: SearchRequest, instance: str, session: BrowserSession
-) -> List[Dict[str, Any]]:
+    request: SearchRequest,
+    instance: str,
+    session: BrowserSession,
+    deadline: float,
+) -> Outcome:
+    started = time.monotonic()
     collected: List[Dict[str, Any]] = []
     cursor: Optional[str] = None
+    last_status = "empty"
+    last_error: Optional[str] = None
+    saw_page = False
+
     for page_number in range(MAX_PAGES):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_status = "timeout"
+            last_error = last_error or "Request deadline exceeded"
+            break
+        budget = min(
+            remaining,
+            BROWSER_STATS_TIMEOUT if request.with_stats else BROWSER_ATTEMPT_TIMEOUT,
+        )
         url = _url_for(request, instance, rss=False, cursor=cursor)
-        payload = session.fetch(url)
+        try:
+            payload = session.fetch(url, timeout=budget)
+        except Exception as exc:  # noqa: BLE001 - mapped into an outcome
+            status = _classify_error(exc)
+            if collected:
+                # Keep the partial page set rather than discarding work.
+                return Outcome(
+                    "browser",
+                    "ok",
+                    tweets=collected,
+                    error=f"partial: {status}: {exc}",
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
+            return Outcome(
+                "browser",
+                status,
+                error=str(exc),
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
+        saw_page = True
         state = classify_page(payload)
-        if state == "ratelimited":
-            raise TransportError("Instance is rate limited")
-        if state == "disabled":
-            raise TransportError("Search is disabled on this instance")
-        if page_number == 0 and state == "missing":
-            raise NoResults("Account not found on this instance")
-        if page_number == 0 and state == "protected":
-            raise NoResults("Account is protected")
-        if page_number == 0 and state == "empty":
-            raise TransportError("Instance returned no items")
+        if state != "ok":
+            if state == "empty":
+                last_status = "empty"
+                if page_number == 0:
+                    break
+                break
+            if state in {"missing", "protected"} and page_number == 0:
+                return Outcome(
+                    "browser",
+                    state,
+                    error=f"Instance reported {state}",
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
+            if collected:
+                return Outcome(
+                    "browser",
+                    "ok",
+                    tweets=collected,
+                    error=f"partial: {state}",
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
+            return Outcome(
+                "browser",
+                state,
+                error=f"Instance reported {state}",
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
+
         page_tweets = parse_html_timeline(
             payload, instance, include_replies=request.include_replies
         )
-        collected.extend(page_tweets)
+        if not page_tweets and ".timeline-item" in payload:
+            return Outcome(
+                "browser",
+                "error",
+                error="Parser found no tweets in timeline markup",
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
+        page_tweets = _verify_tweets(request, page_tweets)
+        if page_tweets:
+            collected.extend(page_tweets)
+            last_status = "ok"
+        else:
+            last_status = "empty"
         if len(collected) >= request.limit or not page_tweets:
             break
         cursor = parse_html_cursor(payload)
         if not cursor:
             break
-    return collected
+
+    elapsed = int((time.monotonic() - started) * 1000)
+    if collected:
+        return Outcome("browser", "ok", tweets=collected, elapsed_ms=elapsed)
+    if not saw_page and last_status == "empty":
+        last_status = "timeout"
+        last_error = last_error or "Request deadline exceeded"
+    return Outcome(
+        "browser",
+        last_status,
+        error=last_error if last_status not in {"ok", "empty"} else None,
+        elapsed_ms=elapsed,
+    )
 
 
-def _attempt(
-    request: SearchRequest, instance: str, session: BrowserSession
-) -> tuple[List[Dict[str, Any]], str]:
-    """Try one instance over both transports. Returns (tweets, method).
+def _record_health(instance: str, request: SearchRequest, outcome: Outcome) -> None:
+    healthy = outcome.status in {"ok", "empty"}
+    error = None if healthy else (outcome.error or outcome.status)
+    try:
+        instances_mod.record_result(
+            instance,
+            healthy,
+            capability=_capability(request, outcome.method),
+            error=error,
+        )
+    except TypeError:
+        # Backwards compatibility with older monkeypatched/third-party recorders.
+        instances_mod.record_result(instance, healthy)
+    except Exception:
+        pass
 
-    With ``with_stats`` the browser goes first because only rendered HTML
-    carries engagement counts; the feed is still tried afterwards so a
-    challenge-gated instance degrades to fewer fields instead of no results.
-    """
-    problems: List[str] = []
-    # RSS "search" is only implemented on some forks, and the ones that do
-    # implement it sometimes return an unfiltered timeline. Ask for rendered
-    # pages whenever there is a query; timelines stay on the cheap path.
-    wants_browser = request.with_stats or bool(request.query)
-    order = ["browser", "rss"] if wants_browser else ["rss", "browser"]
 
-    for transport in order:
-        if transport == "browser":
-            if not request.allow_browser:
-                continue
-            try:
-                return _fetch_browser(request, instance, session), "browser"
-            except NoResults:
-                raise
-            except ChallengeBlocked as exc:
-                problems.append(f"browser challenge: {exc}")
-            except TransportError as exc:
-                problems.append(f"browser: {exc}")
-            except Exception as exc:
-                problems.append(f"browser error: {exc}")
+def _new_record(instance: str) -> Dict[str, Any]:
+    return {
+        "url": instance,
+        "ok": False,
+        "method": None,
+        "status": None,
+        "error": None,
+        "elapsed_ms": 0,
+        "tweets": 0,
+    }
+
+
+def _merge_record(record: Dict[str, Any], outcome: Outcome) -> None:
+    record["elapsed_ms"] = int(record.get("elapsed_ms") or 0) + int(outcome.elapsed_ms or 0)
+    if outcome.tweets:
+        record.update(
+            ok=True,
+            method=outcome.method,
+            status="ok",
+            error=outcome.error,
+            tweets=len(outcome.tweets),
+        )
+        return
+    previous_error = record.get("error")
+    if outcome.status == "empty":
+        record.update(ok=True, method=outcome.method, status="empty", tweets=0)
+        if previous_error and previous_error != "empty":
+            record["error"] = previous_error
         else:
-            if request.with_stats and request.limit > 20:
-                continue  # the feed only ever holds one page
-            try:
-                return _fetch_rss(request, instance), "rss"
-            except NoResults:
-                raise
-            except ChallengeBlocked as exc:
-                problems.append(f"rss challenge: {exc}")
-            except TransportError as exc:
-                problems.append(f"rss: {exc}")
-            except Exception as exc:
-                problems.append(f"rss parse: {exc}")
+            record["error"] = None
+        return
+    detail = outcome.error or outcome.status
+    if previous_error and previous_error != detail:
+        detail = f"{previous_error}; {outcome.method}: {detail}"
+    record.update(ok=False, method=outcome.method, status=outcome.status, error=detail, tweets=0)
 
-    raise TransportError("; ".join(problems) or "no transport available")
+
+def _terminal_status(request: SearchRequest, status: str) -> bool:
+    if status not in {"missing", "protected"}:
+        return False
+    return bool(request.user)
+
+
+def _compose_metadata(
+    request: SearchRequest,
+    envelope: Dict[str, Any],
+    records: List[Dict[str, Any]],
+    tweets: List[Dict[str, Any]],
+    winner: Optional[Dict[str, Any]],
+    *,
+    partial: bool = False,
+) -> Dict[str, Any]:
+    metadata = envelope["search_metadata"]
+    metadata["instances_tried"] = records
+    if tweets:
+        metadata.update(
+            mirror_used=winner.get("url") if winner else None,
+            method=winner.get("method") if winner else None,
+            total=len(tweets),
+            status="ok",
+            partial=bool(partial),
+            error=None,
+        )
+        envelope["tweets"] = tweets
+        return envelope
+
+    statuses = [record.get("status") for record in records]
+    if records and all(record.get("ok") and record.get("status") == "empty" for record in records):
+        metadata.update(status="empty", error="No tweets found for that request.")
+    elif any(status in {"missing", "protected"} for status in statuses) and request.user:
+        metadata.update(
+            status="not_found",
+            error=(
+                "The account returned no results. Check the username, the query, "
+                "or widen the date range."
+            ),
+        )
+    elif any(status == "timeout" for status in statuses) or any(
+        record.get("status") == "empty" for record in records
+    ):
+        metadata.update(
+            status="empty",
+            error="No tweets found for that request, or the remaining mirrors timed out.",
+        )
+    else:
+        metadata.update(
+            status="error",
+            error=(
+                "Every instance failed; see instances_tried for the reason each "
+                "mirror was dropped."
+            ),
+        )
+    return envelope
 
 
 def search(request: SearchRequest) -> Dict[str, Any]:
@@ -253,81 +484,202 @@ def search(request: SearchRequest) -> Dict[str, Any]:
     try:
         request.validate()
     except ValidationError as exc:
-        return _envelope(request, error=str(exc))
+        return _envelope(request, error=str(exc), status="error")
 
     if request.limit == 0:
-        return _envelope(request, method="skipped")
+        return _envelope(request, method="skipped", status="ok")
 
     envelope = _envelope(request)
     metadata = envelope["search_metadata"]
-    tried: List[Dict[str, Any]] = metadata["instances_tried"]
-
     try:
-        targets = instances_mod.candidates(request.instances, limit=5)
+        targets = instances_mod.candidates(
+            request.instances,
+            limit=5,
+            capabilities=["search_rss", "search_html"]
+            if request.query
+            else ["timeline_rss", "timeline_html"],
+        )
     except ValidationError as exc:
         metadata["error"] = str(exc)
+        metadata["status"] = "error"
         return envelope
 
     deadline = time.monotonic() + request.timeout
+    records: List[Dict[str, Any]] = []
+    by_url: Dict[str, Dict[str, Any]] = {}
+
+    def record_for(instance: str) -> Dict[str, Any]:
+        if instance in by_url:
+            return by_url[instance]
+        record = _new_record(instance)
+        by_url[instance] = record
+        return record
+
     collected: List[Dict[str, Any]] = []
+    winner: Optional[Dict[str, Any]] = None
+    partial = False
     definitive: Optional[str] = None
+    deadline_hit = False
+
     session = request.browser
     owns_session = session is None
     if session is None:
         session = get_default_session()
 
-    for instance in targets:
-        if time.monotonic() > deadline:
-            tried.append({"url": instance, "ok": False, "error": "deadline exceeded"})
-            break
-        record: Dict[str, Any] = {"url": instance, "ok": False, "method": None, "error": None}
-        tried.append(record)
-        try:
-            tweets, method = _attempt(request, instance, session)
-        except NoResults as exc:
-            record["error"] = str(exc)
-            definitive = (
-                "The instance returned no results. Check the username, the query, "
-                "or widen the date range."
+    browser_first = request.with_stats or (
+        not request.query and request.limit > 20
+    )
+
+    try:
+        if browser_first:
+            # Stats or multi-page timelines require rendered pages; try the
+            # browser first but still degrade to RSS per mirror if it fails.
+            for instance in targets:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    deadline_hit = True
+                    break
+                record = record_for(instance)
+                outcome = _fetch_browser(request, instance, session, deadline)
+                _merge_record(record, outcome)
+                _record_health(instance, request, outcome)
+                if outcome.tweets:
+                    collected = list(outcome.tweets)
+                    winner = dict(record)
+                    break
+                if _terminal_status(request, outcome.status):
+                    definitive = outcome.status
+                    break
+                if request.allow_browser and request.limit <= 20:
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0:
+                        rss_outcome = _fetch_rss(
+                            request, instance, min(RSS_TIMEOUT, remaining)
+                        )
+                        _merge_record(record, rss_outcome)
+                        _record_health(instance, request, rss_outcome)
+                        if rss_outcome.tweets:
+                            collected = list(rss_outcome.tweets)
+                            winner = dict(record)
+                            break
+                        if _terminal_status(request, rss_outcome.status):
+                            definitive = rss_outcome.status
+                            break
+        else:
+            # Phase 1: sweep RSS across candidates. It is plain HTTP and fast,
+            # and works for both timelines and keyword searches on Nitter forks.
+            browser_queue: List[str] = []
+            for instance in targets:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    deadline_hit = True
+                    break
+                record = record_for(instance)
+                outcome = _fetch_rss(request, instance, min(RSS_TIMEOUT, remaining))
+                _merge_record(record, outcome)
+                _record_health(instance, request, outcome)
+                if outcome.tweets:
+                    if request.limit <= 20 or len(outcome.tweets) >= request.limit:
+                        collected = list(outcome.tweets)
+                        winner = dict(record)
+                        break
+                    # RSS is capped at one page. Keep what we have and try a
+                    # paginated browser pass for the remainder if time allows.
+                    collected = list(outcome.tweets)
+                    winner = dict(record)
+                    partial = True
+                    browser_queue.insert(0, instance)
+                    continue
+                if _terminal_status(request, outcome.status):
+                    definitive = outcome.status
+                    break
+                if outcome.status in {"challenge", "timeout", "error"} or (
+                    request.query and outcome.status in {"empty", "unsupported"}
+                ):
+                    browser_queue.append(instance)
+
+            # Phase 2: browser fallback only for mirrors that need it, bounded
+            # by the same overall deadline.
+            if (not collected or partial) and request.allow_browser:
+                for instance in browser_queue:
+                    if time.monotonic() >= deadline:
+                        deadline_hit = True
+                        break
+                    record = record_for(instance)
+                    outcome = _fetch_browser(request, instance, session, deadline)
+                    _merge_record(record, outcome)
+                    _record_health(instance, request, outcome)
+                    if outcome.tweets:
+                        collected = list(outcome.tweets)
+                        winner = dict(record)
+                        partial = False
+                        break
+                    if _terminal_status(request, outcome.status):
+                        definitive = outcome.status
+                        break
+                    if outcome.status == "timeout" or time.monotonic() >= deadline:
+                        deadline_hit = True
+                        break
+    finally:
+        if owns_session:
+            # A CLI call owns its browser; the MCP server keeps its own alive.
+            shutdown_default_session()
+
+    # Records are only exposed for instances we actually attempted.
+    attempted = [record for record in by_url.values() if record.get("status") is not None]
+    # Keep the order in which candidates were targeted.
+    attempted.sort(key=lambda item: targets.index(item["url"]) if item["url"] in targets else 10**6)
+
+    if collected:
+        tweets = _sort_newest_first(_dedupe(collected))[: request.limit]
+        if not tweets:
+            collected = []
+        else:
+            if request.query:
+                tweets = [tweet for tweet in tweets if _matches_query(tweet, request.query)]
+            return _compose_metadata(
+                request,
+                envelope,
+                attempted,
+                tweets,
+                winner,
+                partial=partial or bool(winner and winner.get("error")),
             )
-            break
-        except TransportError as exc:
-            record["error"] = str(exc)
-            instances_mod.record_result(instance, False)
-            continue
-        except Exception as exc:
-            record["error"] = f"{type(exc).__name__}: {exc}"
-            instances_mod.record_result(instance, False)
-            continue
 
-        record.update(ok=True, method=method)
-        instances_mod.record_result(instance, True)
-        collected.extend(tweets)
-        if tweets:
-            break
-        definitive = definitive or "No tweets found for that request."
-
-    if owns_session:
-        # A CLI call owns its browser; the MCP server keeps its own alive.
-        shutdown_default_session()
-
-    if not collected:
-        metadata["error"] = definitive or (
-            "Every instance failed. Run `nitter-search --check` to see which are reachable."
+    if definitive and not attempted:
+        metadata.update(
+            status="not_found" if definitive in {"missing", "protected"} else "error",
+            error=(
+                "The account returned no results. Check the username, the query, "
+                "or widen the date range."
+                if definitive in {"missing", "protected"}
+                else definitive
+            ),
         )
         return envelope
 
-    tweets = _sort_newest_first(_dedupe(collected))
-    if request.query:
-        tweets = [tweet for tweet in tweets if _matches_query(tweet, request.query)]
-    tweets = tweets[: request.limit]
-    metadata.update(
-        mirror_used=tried[-1]["url"],
-        method=tried[-1]["method"],
-        total=len(tweets),
-    )
-    envelope["tweets"] = tweets
-    return envelope
+    if definitive:
+        metadata["instances_tried"] = attempted
+        metadata.update(
+            status="not_found" if definitive in {"missing", "protected"} else "error",
+            error=(
+                "The account returned no results. Check the username, the query, "
+                "or widen the date range."
+                if definitive in {"missing", "protected"}
+                else definitive
+            ),
+        )
+        return envelope
+
+    if deadline_hit and not any(record.get("status") == "empty" for record in attempted):
+        metadata["instances_tried"] = attempted
+        metadata.update(
+            status="timeout",
+            error="Request timed out before any mirror answered. See instances_tried for details.",
+        )
+        return envelope
+
+    return _compose_metadata(request, envelope, attempted, [], None, partial=False)
 
 
 def scrape(
