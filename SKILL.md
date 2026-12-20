@@ -53,11 +53,38 @@ endpoints and says so clearly instead of hanging.
 
 ## Option A: MCP tools (best for agents)
 
-The package ships a stdio MCP server. Register it once:
+The package ships a stdio MCP server named `nitter-search-mcp` with no
+required arguments, API key or environment variables. Register it once in the
+harness you are running in:
 
 ```bash
-opencode mcp add nitter --global -- nitter-search-mcp
+# OpenCode
+opencode mcp add nitter --global -- "$(command -v nitter-search-mcp)"
+
+# Claude Code
+claude mcp add --scope user nitter -- nitter-search-mcp
+
+# Codex
+codex mcp add nitter -- nitter-search-mcp
 ```
+
+Most other MCP hosts use this standard config:
+
+```json
+{
+  "mcpServers": {
+    "nitter": {
+      "command": "nitter-search-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+If the harness cannot find `nitter-search-mcp`, use the absolute path from
+`command -v nitter-search-mcp` (macOS/Linux) or `where nitter-search-mcp`
+(Windows). After registering, reload the MCP connection and verify with
+`list_nitter_instances` and a `get_tweet` call.
 
 That yields four native tools:
 

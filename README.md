@@ -75,17 +75,199 @@ an installed Google Chrome, then to RSS-only mode.
 
 ## Use
 
-### As MCP tools
+### Set up with your MCP harness
+
+`pip install -e .` installs two commands: `nitter-search` (CLI) and
+`nitter-search-mcp` (stdio MCP server). There is no API key, account, URL or
+environment variable to configure. Register `nitter-search-mcp` as a local
+stdio server named `nitter` in whichever host you use.
+
+Standard config for hosts that read `mcpServers` (Claude Desktop, Cursor,
+Windsurf, Cline, and most others):
+
+```json
+{
+  "mcpServers": {
+    "nitter": {
+      "command": "nitter-search-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+If the host cannot find the command, use its absolute path from
+`command -v nitter-search-mcp` (macOS/Linux) or `where nitter-search-mcp`
+(Windows) as `command`. On Windows, if your host needs a shell wrapper, use
+`"command": "cmd", "args": ["/c", "nitter-search-mcp"]`.
+
+<details>
+<summary>Claude Code</summary>
+
+```bash
+claude mcp add --scope user nitter -- nitter-search-mcp
+claude mcp list
+```
+
+Use `--scope project` to share the config in `.mcp.json`, or omit `--scope`
+for a local server only in the current project. Restart Claude Code if the
+server list does not refresh automatically.
+
+</details>
+
+<details>
+<summary>Codex</summary>
+
+```bash
+codex mcp add nitter -- nitter-search-mcp
+```
+
+Or edit `~/.codex/config.toml` directly:
+
+```toml
+[mcp_servers.nitter]
+command = "nitter-search-mcp"
+```
+
+Start Codex and run `/mcp` to confirm the `nitter` server and its tools appear.
+
+</details>
+
+<details>
+<summary>OpenCode</summary>
 
 ```bash
 opencode mcp add nitter --global -- "$(command -v nitter-search-mcp)"
 ```
 
-Four tools appear: `user_tweets` (a timeline, ~2s), `search_tweets`
-(keywords, dates, filters), `get_tweet` (a single tweet by status URL or id),
-and `list_nitter_instances`. The server keeps a warm browser and a warm
-instance list between calls. Search calls take a `timeout` argument (default
-25s, max 50s), and `instances_tried` keeps the per-mirror error reason.
+Or add to `~/.config/opencode/opencode.json` (or a project `opencode.json`):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "nitter": {
+      "type": "local",
+      "command": ["nitter-search-mcp"],
+      "enabled": true
+    }
+  }
+}
+```
+
+Check with `opencode mcp list`.
+
+</details>
+
+<details>
+<summary>Claude Desktop</summary>
+
+Add the standard `mcpServers` block above to:
+
+- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+- Linux: `~/.config/Claude/claude_desktop_config.json`
+
+Restart Claude Desktop after saving.
+
+</details>
+
+<details>
+<summary>Cursor</summary>
+
+Add the standard `mcpServers` block to `~/.cursor/mcp.json` (global) or
+`.cursor/mcp.json` (project), then reload the MCP servers from Cursor Settings
+-> MCP. You can also add a new MCP server there with command
+`nitter-search-mcp` and no arguments.
+
+</details>
+
+<details>
+<summary>VS Code</summary>
+
+Create `.vscode/mcp.json` (or add to your user MCP config):
+
+```json
+{
+  "servers": {
+    "nitter": {
+      "type": "stdio",
+      "command": "nitter-search-mcp"
+    }
+  }
+}
+```
+
+Or run:
+
+```bash
+code --add-mcp '{"name":"nitter","command":"nitter-search-mcp"}'
+```
+
+</details>
+
+<details>
+<summary>Windsurf</summary>
+
+Add the standard `mcpServers` block to
+`~/.codeium/windsurf/mcp_config.json`, then refresh MCP servers in Windsurf.
+
+</details>
+
+<details>
+<summary>Other MCP hosts</summary>
+
+Use the standard `mcpServers` block above, or the host's own "add stdio MCP
+server" UI with command `nitter-search-mcp` and no arguments. Some hosts use a
+different top-level key or require `"type": "stdio"`; follow your host's MCP
+documentation for the wrapper and keep the `command`/`args` the same.
+
+</details>
+
+#### For agents: set this up for the user
+
+If a user asks you to install or enable this toolkit:
+
+1. Check whether the server exists: `command -v nitter-search-mcp` on
+   macOS/Linux, or `where nitter-search-mcp` on Windows.
+2. If it is missing, install it without prompting for interpretation details:
+
+   ```bash
+   git clone https://github.com/shivam2014/nitter-twitter-search.git \
+     ~/.local/share/nitter-twitter-search
+   python3 -m pip install -e ~/.local/share/nitter-twitter-search
+   ```
+
+   Optional browser support:
+
+   ```bash
+   python3 -m pip install -e "$HOME/.local/share/nitter-twitter-search[camoufox]" && camoufox fetch
+   ```
+
+   The tool still works without Camoufox, using Playwright Chromium, Chrome or
+   RSS. If `pip` is blocked by an externally managed Python, install into a
+   virtualenv or with `uv tool` and use that environment's
+   `nitter-search-mcp` path.
+3. Register a **stdio** MCP server named `nitter` in the harness you are
+   running in, using that harness's CLI (commands above) or its MCP config.
+   Merge into existing config; do not overwrite other servers. Prefer the
+   absolute path to `nitter-search-mcp` if the harness has a minimal `PATH`.
+4. Reload or restart the MCP connection, then verify by calling
+   `list_nitter_instances` and `get_tweet` on a known status URL. If the
+   harness cannot modify its own MCP config, use the CLI (`nitter-search`) or
+   Python API instead and tell the user what to register.
+
+A user can also paste this into an agent:
+
+> Install and register the MCP server from
+> https://github.com/shivam2014/nitter-twitter-search in this harness, then
+> verify it with `list_nitter_instances`.
+
+After setup, four MCP tools should appear: `user_tweets` (a timeline, ~2s),
+`search_tweets` (keywords, dates, filters), `get_tweet` (a single tweet by
+status URL or id), and `list_nitter_instances`. The server keeps a warm browser
+and a warm instance list between calls. Search calls take a `timeout` argument
+(default 25s, max 50s), and `instances_tried` keeps the per-mirror error reason.
 `get_tweet` sweeps public mirrors in parallel, so one dead or challenge-gated
 host cannot block a working one.
 
