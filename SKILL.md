@@ -90,7 +90,7 @@ That yields four native tools:
 
 | Tool | Use it for |
 |------|------------|
-| `search_tweets` | Keyword, date-scoped, or filtered search. |
+| `search_tweets` | Keyword, date-scoped, filtered search; `sort="latest"` (newest) or `sort="top"` (X relevance). |
 | `user_tweets` | A person's timeline, newest first. Fastest path. |
 | `get_tweet` | One tweet by status URL or id. Use when search misses a known link. |
 | `list_nitter_instances` | Which mirrors are reachable right now. |
@@ -100,6 +100,11 @@ keyword search can miss a tweet that its status page still serves. Pass `url`
 (a full status URL) or `id` with `user` (needed for a raw numeric id). It
 sweeps public mirrors in parallel, so one dead or challenge-gated host does not
 block the rest, then checks mirror RSS feeds before a bounded browser pass.
+
+`search_tweets` also takes `sort`: `"latest"` (default, Nitter `f=tweets`,
+newest tweets) or `"top"` (Nitter `f=top`, X relevance/engagement ranking).
+Latest results are filtered and verified; Top results keep the mirror's ranked
+order, which can include older popular tweets.
 
 The server keeps one browser alive between calls, so the second search is much
 faster than the first. It also remembers which instances work.
@@ -113,6 +118,8 @@ keeps the per-mirror `error` reason, so you can see which mirrors failed and why
 ```bash
 nitter-search --user NASA --limit 10
 nitter-search --query "mars rover" --since 2026-10-01 --until 2026-10-26
+nitter-search --query "Claude" --sort top      # X relevance (f=top)
+nitter-search --query "Claude" --sort latest   # newest (f=tweets, default)
 nitter-search --user elonmusk --query AI --stats --limit 5
 nitter-search --check
 nitter-search --list-instances
@@ -129,9 +136,14 @@ from nitter_search import search_tweets
 result = search_tweets(user="NASA", limit=10)
 for tweet in result["tweets"]:
     print(tweet["date"], tweet["text"])
+
+recent = search_tweets(query="Claude", limit=10, sort="latest")
+relevant = search_tweets(query="Claude", limit=10, sort="top")
 ```
 
 Set `with_stats=True` to collect likes, replies, retweets and views.
+`sort="top"` is X's Top ranking; mirror support for Top varies and cached RSS
+results can lag, so retry or pin another mirror when freshness matters.
 
 ## Result shape
 
@@ -140,6 +152,7 @@ Set `with_stats=True` to collect likes, replies, retweets and views.
   "search_metadata": {
     "user": "NASA",
     "query": null,
+    "sort": "latest",
     "since": null,
     "until": null,
     "limit": 10,

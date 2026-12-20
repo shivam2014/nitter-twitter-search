@@ -30,6 +30,7 @@ from .urls import (
     build_search_url,
     normalize_date,
     normalize_instance,
+    normalize_sort,
     normalize_username,
 )
 
@@ -50,6 +51,7 @@ class SearchRequest:
 
     user: Optional[str] = None
     query: Optional[str] = None
+    sort: str = "latest"
     since: Optional[str] = None
     until: Optional[str] = None
     limit: int = 20
@@ -67,6 +69,7 @@ class SearchRequest:
     def validate(self) -> "SearchRequest":
         self.user = normalize_username(self.user)
         self.query = (self.query or "").strip() or None
+        self.sort = normalize_sort(self.sort)
         if not self.user and not self.query:
             raise ValidationError("Provide a username, a query, or both")
         self.since = normalize_date(self.since, "since")
@@ -92,6 +95,7 @@ def _envelope(request: SearchRequest, **extra: Any) -> Dict[str, Any]:
     metadata: Dict[str, Any] = {
         "user": request.user,
         "query": request.query,
+        "sort": request.sort,
         "since": request.since,
         "until": request.until,
         "limit": request.limit,
@@ -149,6 +153,7 @@ def _url_for(
         min_replies=request.min_replies,
         cursor=cursor,
         rss=rss,
+        sort=request.sort,
     )
 
 
@@ -164,9 +169,12 @@ class Outcome:
 
 
 def _capability(request: SearchRequest, method: str) -> str:
-    kind = "search" if request.query else "timeline"
     transport = "html" if method == "browser" else "rss"
-    return f"{kind}_{transport}"
+    if not request.query:
+        return f"timeline_{transport}"
+    if request.sort == "top":
+        return f"search_top_{transport}"
+    return f"search_{transport}"
 
 
 def _classify_error(exc: BaseException) -> str:
@@ -492,12 +500,16 @@ def search(request: SearchRequest) -> Dict[str, Any]:
     envelope = _envelope(request)
     metadata = envelope["search_metadata"]
     try:
+        if request.query and request.sort == "top":
+            wanted_capabilities = ["search_top_rss", "search_top_html"]
+        elif request.query:
+            wanted_capabilities = ["search_rss", "search_html"]
+        else:
+            wanted_capabilities = ["timeline_rss", "timeline_html"]
         targets = instances_mod.candidates(
             request.instances,
             limit=5,
-            capabilities=["search_rss", "search_html"]
-            if request.query
-            else ["timeline_rss", "timeline_html"],
+            capabilities=wanted_capabilities,
         )
     except ValidationError as exc:
         metadata["error"] = str(exc)
@@ -631,7 +643,10 @@ def search(request: SearchRequest) -> Dict[str, Any]:
     attempted.sort(key=lambda item: targets.index(item["url"]) if item["url"] in targets else 10**6)
 
     if collected:
-        tweets = _sort_newest_first(_dedupe(collected))[: request.limit]
+        tweets = _dedupe(collected)
+        if not (request.query and request.sort == "top"):
+            tweets = _sort_newest_first(tweets)
+        tweets = tweets[: request.limit]
         if not tweets:
             collected = []
         else:

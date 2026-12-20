@@ -5,7 +5,7 @@
 <p align="center">
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-1E2530?style=flat-square">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-1E2530?style=flat-square">
-  <img alt="Tests 399 offline" src="https://img.shields.io/badge/tests-399%20offline-1E2530?style=flat-square">
+  <img alt="Tests 409 offline" src="https://img.shields.io/badge/tests-409%20offline-1E2530?style=flat-square">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-FF6B5E?style=flat-square">
 </p>
 
@@ -264,10 +264,12 @@ A user can also paste this into an agent:
 > verify it with `list_nitter_instances`.
 
 After setup, four MCP tools should appear: `user_tweets` (a timeline, ~2s),
-`search_tweets` (keywords, dates, filters), `get_tweet` (a single tweet by
-status URL or id), and `list_nitter_instances`. The server keeps a warm browser
-and a warm instance list between calls. Search calls take a `timeout` argument
-(default 25s, max 50s), and `instances_tried` keeps the per-mirror error reason.
+`search_tweets` (keywords, dates, filters, ranking mode), `get_tweet` (a
+single tweet by status URL or id), and `list_nitter_instances`. `search_tweets`
+takes `sort="latest"` for the newest tweets or `sort="top"` for X's
+relevance/engagement ranking. The server keeps a warm browser and a warm
+instance list between calls. Search calls take a `timeout` argument (default
+25s, max 50s), and `instances_tried` keeps the per-mirror error reason.
 `get_tweet` sweeps public mirrors in parallel, so one dead or challenge-gated
 host cannot block a working one.
 
@@ -277,6 +279,8 @@ host cannot block a working one.
 nitter-search --user NASA --limit 5
 nitter-search --user elonmusk --query tesla --since 2026-10-01
 nitter-search --query "mars rover" --filter media --min-faves 100 --stats
+nitter-search --query "Claude" --sort top    # X relevance ranking (f=top)
+nitter-search --query "Claude" --sort latest # newest tweets (f=tweets, default)
 nitter-search --check                 # which mirrors answer right now
 ```
 
@@ -299,6 +303,10 @@ from nitter_search.status import get_tweet
 result = search_tweets(user="NASA", limit=10)
 for tweet in result["tweets"]:
     print(tweet["date"], tweet["text"])
+
+# Newest tweets (Nitter f=tweets) and X relevance ranking (Nitter f=top)
+recent = search_tweets(query="Claude", limit=10, sort="latest")
+relevant = search_tweets(query="Claude", limit=10, sort="top")
 
 one = get_tweet("https://x.com/Chenvi91/status/2134410562746679336?s=19")
 print(one["tweet"]["author"], one["tweet"]["text"])
@@ -328,12 +336,17 @@ same package, so both paths share the fallback logic.
 - **Challenge pages are classified structurally.** Anubis, Gandalf, DogWAF and
   Cloudflare gates are detected from titles and notice elements, never from
   words inside a tweet, then cleared in a browser with cookies reused.
-- **Per-capability health memory.** Timeline RSS, search RSS, rendered HTML and
-  status pages are tracked separately per mirror. A search failure does not
-  sink a working timeline, and a valid empty answer never counts as a failure.
+- **Per-capability health memory.** Timeline RSS, search RSS, Top search,
+  rendered HTML and status pages are tracked separately per mirror. A search
+  failure does not sink a working timeline, and a valid empty answer never
+  counts as a failure.
 - **One hard deadline.** Every call has a total time budget covering HTTP
   requests, chunked/slow responses and browser startup. Partial results are
   returned rather than hanging past the budget.
+- **Recent and relevant modes.** Nitter exposes X's Latest tab as
+  `f=tweets` and its Top/relevance tab as `f=top`; the toolkit passes
+  `sort="latest"` or `sort="top"` through CLI, MCP and Python. Latest sorts
+  newest-first; Top preserves the mirror's ranked order.
 - **Results are verified.** Some mirrors ignore the query and answer with a
   generic timeline; every token of the query is checked before a tweet is
   accepted. Quotes, OR, negation and operators like `from:` are understood.
@@ -344,16 +357,18 @@ same package, so both paths share the fallback logic.
 - **Honest diagnostics.** `search_metadata.instances_tried` says which mirror
   was tried, over which transport, its status and why it was dropped.
 
-## Filters
+## Filters and ranking
 
 Passed straight to Nitter's query string, server-side:
 
 ```bash
 nitter-search --query "mars" --filter media --min-faves 100 --min-retweets 10
+nitter-search --query "Claude" --sort top
 ```
 
 | Filter | Flag | Notes |
 |--------|------|-------|
+| Ranking | `--sort latest\|top` | `latest` = newest (`f=tweets`, default); `top` = X relevance/engagement ranking (`f=top`) |
 | Date range | `--since`, `--until` | `YYYY-MM-DD`, inclusive |
 | Media | `--filter media` | images, video, GIFs |
 | Links | `--filter links` | tweets containing URLs |
@@ -386,6 +401,12 @@ handling: [docs/nitter-instances.md](docs/nitter-instances.md).
 - Some mirrors disable search entirely ("Search has been disabled due to abuse").
   Those are skipped and the timeline endpoints still work.
 - Protected accounts, deleted tweets, and age-restricted media are unreachable.
+- `sort="top"` uses X's own relevance/engagement ranking, not semantic search,
+  so it can return older popular tweets. Mirror support for Top varies and is
+  tracked separately from Latest in health memory.
+- Some mirrors serve cached RSS search results that lag minutes or hours behind
+  their HTML search. `sort="latest"` is sorted newest-first, but retry or pin
+  another mirror if extremely fresh results matter.
 - RSS returns the newest ~20 items. Ask for more and the browser path paginates.
 - This scrapes public pages through third-party mirrors. Use it for research and
   monitoring at a human pace, not for bulk harvesting.
@@ -393,7 +414,7 @@ handling: [docs/nitter-instances.md](docs/nitter-instances.md).
 ## Development
 
 ```bash
-./run_tests.sh          # 399 offline tests, under two seconds
+./run_tests.sh          # 409 offline tests, under two seconds
 nitter-search --check   # live mirror health
 ```
 
@@ -404,10 +425,12 @@ the fallback logic, not that any public mirror is alive today; use
 for the fixture map and why v1's "73 passing tests" were passing without
 testing anything.
 
-Live smoke check on 2026-12-20: `get_tweet` on
+Live smoke checks on 2026-12-20: `get_tweet` on
 `https://x.com/Chenvi91/status/2134410562746679336?s=19` returned the tweet via
 `xcopy.uk` in 2.04s and via the Teapawt pool (`xitter.gq`) in 0.36s; a keyword
-timeline search returned through `nitter.cf` RSS in 2.62s.
+timeline search returned through `nitter.cf` RSS in 2.62s. `search_tweets`
+for "Claude" with `sort="top"` returned ranked results via `xcopy.uk` RSS in
+0.29s, and `sort="latest"` returned newest-first results in 2.55s.
 
 ```
 src/nitter_search/

@@ -10,6 +10,7 @@ from nitter_search.urls import (
     normalize_date,
     normalize_filters,
     normalize_instance,
+    normalize_sort,
     normalize_username,
     rewrite_host,
 )
@@ -91,6 +92,24 @@ class TestSearchUrl:
     def test_global_search_has_no_user_segment(self):
         url = build_search_url(INSTANCE, query="mars rover")
         assert url.startswith(f"{INSTANCE}/search?f=tweets&q=mars+rover")
+
+    def test_top_sort_uses_f_top(self):
+        url = build_search_url(INSTANCE, user="NASA", query="mars", sort="top")
+        assert url == f"{INSTANCE}/NASA/search?f=top&q=mars"
+
+    def test_rss_top_sort_uses_f_top(self):
+        url = build_search_url(INSTANCE, query="mars", rss=True, sort="top")
+        assert url.startswith(f"{INSTANCE}/search/rss?f=top&q=mars")
+
+    def test_normalize_sort_aliases_and_validation(self):
+        assert normalize_sort(None) == "latest"
+        assert normalize_sort("recent") == "latest"
+        assert normalize_sort("relevant") == "top"
+        assert normalize_sort(" TOP ") == "top"
+        with pytest.raises(ValidationError):
+            normalize_sort("bogus")
+        with pytest.raises(ValidationError):
+            build_search_url(INSTANCE, query="mars", sort="bogus")
 
     def test_dates_become_server_side_filters(self):
         url = build_search_url(INSTANCE, user="NASA", since="2026-10-01", until="2026-10-26")

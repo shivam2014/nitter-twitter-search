@@ -48,7 +48,8 @@ TOOLS: List[Dict[str, Any]] = [
             "Search public Twitter/X posts through Nitter mirrors. Scopes to a user "
             "when 'user' is given, otherwise searches globally. Returns tweets with "
             "text, date, URL and (when with_stats is true) engagement counts. "
-            "Automatically falls back across healthy instances. The timeout "
+            "Use sort='latest' for newest tweets and sort='top' for X relevance "
+            "ranking. Automatically falls back across healthy instances. The timeout "
             "argument (seconds, default 25, max 50) bounds the whole call. Check "
             "search_metadata.instances_tried for per-mirror error reasons."
         ),
@@ -56,6 +57,15 @@ TOOLS: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search text, e.g. 'mars rover'"},
+                "sort": {
+                    "type": "string",
+                    "enum": ["latest", "top"],
+                    "default": "latest",
+                    "description": (
+                        "Ranking mode: 'latest' returns newest tweets (Nitter f=tweets); "
+                        "'top' returns X relevance/engagement-ranked results (Nitter f=top)"
+                    ),
+                },
                 "user": {
                     "type": "string",
                     "description": "Twitter username without @, e.g. 'NASA'",
@@ -238,6 +248,7 @@ def _run_search(arguments: Dict[str, Any], *, force_user_only: bool = False) -> 
     request = SearchRequest(
         user=user,
         query=None if force_user_only else arguments.get("query"),
+        sort="latest" if force_user_only else (arguments.get("sort") or "latest"),
         since=arguments.get("since"),
         until=arguments.get("until"),
         limit=int(arguments.get("limit") or 20),

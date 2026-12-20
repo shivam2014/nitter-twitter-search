@@ -23,6 +23,17 @@ STATUS_ID_RE = re.compile(r"/status/(\d+)")
 #: Filters Nitter accepts verbatim in the query string.
 SUPPORTED_FILTERS = ("media", "links", "quotes", "replies", "nativeretweets")
 
+#: Search ranking modes understood by Nitter's ``f=`` parameter.
+SEARCH_SORTS = ("latest", "top")
+_SORT_ALIASES = {
+    "latest": "latest",
+    "recent": "latest",
+    "newest": "latest",
+    "top": "top",
+    "relevant": "top",
+    "relevance": "top",
+}
+
 
 class ValidationError(ValueError):
     """Raised when caller input cannot be turned into a Nitter request."""
@@ -81,6 +92,21 @@ def normalize_date(value: Optional[str], name: str) -> Optional[str]:
     return parsed.isoformat()
 
 
+def normalize_sort(value: Optional[str]) -> str:
+    """Validate a search ranking mode: ``latest`` (``f=tweets``) or ``top`` (``f=top``)."""
+    if value is None:
+        return "latest"
+    text = str(value).strip().lower()
+    if not text:
+        return "latest"
+    normalized = _SORT_ALIASES.get(text)
+    if normalized is None:
+        raise ValidationError(
+            f"Unsupported sort {value!r}. Choose from: {', '.join(SEARCH_SORTS)}"
+        )
+    return normalized
+
+
 def normalize_filters(filters: Optional[Iterable[str]]) -> list[str]:
     """Validate ``filter=`` values accepted by Nitter."""
     if not filters:
@@ -110,11 +136,10 @@ def _query_params(
     min_retweets: Optional[int],
     min_replies: Optional[int],
     cursor: Optional[str],
-    tweets_only: bool,
+    sort: str,
 ) -> list[tuple[str, str]]:
     params: list[tuple[str, str]] = []
-    if tweets_only:
-        params.append(("f", "tweets"))
+    params.append(("f", "top" if sort == "top" else "tweets"))
     params.append(("q", (query or "").strip()))
     if since:
         params.append(("since", since))
@@ -148,8 +173,13 @@ def build_search_url(
     min_replies: Optional[int] = None,
     cursor: Optional[str] = None,
     rss: bool = False,
+    sort: str = "latest",
 ) -> str:
-    """Build a Nitter search URL, scoped to a user when ``user`` is given."""
+    """Build a Nitter search URL, scoped to a user when ``user`` is given.
+
+    ``sort="latest"`` maps to Nitter's Latest tab (``f=tweets``); ``sort="top"``
+    maps to the X relevance/engagement ranking (``f=top``).
+    """
     base = normalize_instance(instance)
     handle = normalize_username(user)
     since = normalize_date(since, "since")
@@ -162,7 +192,15 @@ def build_search_url(
     if feed == "rss":
         path = f"{path}/rss"
     params = _query_params(
-        query, since, until, filters, min_faves, min_retweets, min_replies, cursor, True
+        query,
+        since,
+        until,
+        filters,
+        min_faves,
+        min_retweets,
+        min_replies,
+        cursor,
+        normalize_sort(sort),
     )
     return f"{base}{path}?{urlencode(params)}"
 

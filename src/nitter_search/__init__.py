@@ -47,6 +47,7 @@ def search_tweets(
     limit: int = 20,
     with_stats: bool = False,
     instance: Optional[str] = None,
+    sort: str = "latest",
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """Search tweets and return ``{"search_metadata": ..., "tweets": [...]}``.
@@ -54,6 +55,8 @@ def search_tweets(
     Args:
         user: Twitter username without ``@``. Omit to search globally.
         query: Search text. Omit to get the plain timeline.
+        sort: ``"latest"`` (newest first, Nitter ``f=tweets``) or ``"top"``
+            (X relevance/engagement ranking, Nitter ``f=top``).
         since: Earliest date, ``YYYY-MM-DD``.
         until: Latest date, ``YYYY-MM-DD``.
         limit: Maximum tweets to return.
@@ -71,6 +74,7 @@ def search_tweets(
         limit=limit,
         with_stats=with_stats,
         instances=[instance] if instance else None,
+        sort=sort,
         **kwargs,
     )
     return search(request)

@@ -13,6 +13,7 @@ def search_tweets(
     limit: int = 20,
     with_stats: bool = False,
     instance: Optional[str] = None,
+    sort: str = "latest",
     **kwargs,
 ) -> Dict[str, Any]
 ```
@@ -26,6 +27,7 @@ def search_tweets(
 | `limit` | int | `20` | Max tweets; `0` returns immediately |
 | `with_stats` | bool | `False` | Use a browser so counts are populated |
 | `instance` | str | `None` | Pin one mirror instead of discovering |
+| `sort` | str | `"latest"` | Ranking for query searches: `latest` (`f=tweets`, newest) or `top` (`f=top`, X relevance); aliases `recent`/`relevant` accepted |
 
 Extra keyword arguments map to `SearchRequest`:
 
@@ -38,6 +40,7 @@ Extra keyword arguments map to `SearchRequest`:
 | `include_replies` | `True` | Keep replies in timeline results |
 | `allow_browser` | `True` | `False` forces RSS-only |
 | `timeout` | `25` | Overall seconds across all instances |
+| `sort` | `"latest"` | Ranking mode: `latest` or `top` |
 | `instances` | `None` | List of mirrors to try, in order |
 
 Returns `{"search_metadata": {...}, "tweets": [...]}`. See the README for the
@@ -82,6 +85,7 @@ nitter-search [--user HANDLE] [--query TEXT] [options]
 |------|---------|
 | `--user, -u` | Scope to a handle |
 | `--query, -q` | Search text |
+| `--sort` | `latest` (newest, default) or `top` (X relevance) |
 | `--since`, `--until` | Date bounds, `YYYY-MM-DD` |
 | `--filter` | Repeatable: `media`, `links`, `quotes`, `replies` |
 | `--min-faves`, `--min-retweets`, `--min-replies` | Engagement floors |

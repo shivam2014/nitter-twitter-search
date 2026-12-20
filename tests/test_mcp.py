@@ -305,6 +305,29 @@ class TestTimeoutPassing:
         assert captured["instance"] == args.get("instance")
 
 
+    def test_search_sort_is_forwarded(self, monkeypatch):
+        captured = {}
+
+        def fake_search(request):
+            captured["request"] = request
+            return {"search_metadata": {}, "tweets": []}
+
+        monkeypatch.setattr(mcp, "search", fake_search)
+        response = handle(
+            rpc(
+                "tools/call",
+                {"name": "search_tweets", "arguments": {"query": "Claude", "sort": "top"}},
+            )
+        )
+        assert response["result"]["isError"] is False
+        assert captured["request"].sort == "top"
+
+    def test_search_schema_has_sort_modes(self):
+        schema = TOOLS[0]["inputSchema"]["properties"]["sort"]
+        assert schema["enum"] == ["latest", "top"]
+        assert schema["default"] == "latest"
+
+
 class TestProtocolErrors:
     def test_unknown_method(self):
         assert handle(rpc("does/not/exist"))["error"]["code"] == -32601

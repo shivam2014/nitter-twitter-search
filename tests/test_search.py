@@ -25,6 +25,23 @@ ANUBIS = (
 RATE_LIMITED = "<html><div class='error-panel'>Instance has no auth tokens, or is fully rate limited.</div></html>"
 NO_RESULTS = "<html><div class='error-panel'>No items found</div></html>"
 EMPTY_RSS = "<rss><channel><title>Search</title></channel></rss>"
+TOP_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Search results</title>
+<item>
+  <title>Claude older but ranked first</title>
+  <link>https://a.example/user/status/101</link>
+  <guid>101</guid>
+  <pubDate>Sun, 05 Apr 2025 21:49:27 GMT</pubDate>
+  <description>&lt;p&gt;Claude older but ranked first&lt;/p&gt;</description>
+</item>
+<item>
+  <title>Claude newer ranked second</title>
+  <link>https://a.example/user/status/102</link>
+  <guid>102</guid>
+  <pubDate>Sun, 20 Dec 2026 21:00:00 GMT</pubDate>
+  <description>&lt;p&gt;Claude newer ranked second&lt;/p&gt;</description>
+</item>
+</channel></rss>"""
 
 OPERATOR_RSS = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -360,6 +377,57 @@ class TestResultShaping:
         )
         assert result["tweets"]
         assert all(tweet["date"].startswith("2026-10-25") for tweet in result["tweets"])
+
+
+class TestSortModes:
+    def test_top_uses_f_top_and_preserves_feed_order(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            return TOP_RSS
+
+        wire(monkeypatch, ["https://a.example"], http=http, session=FakeSession([]))
+        result = search(SearchRequest(query="Claude", sort="top", limit=2))
+        assert calls and "f=top" in calls[0]
+        assert [tweet["id"] for tweet in result["tweets"]] == ["101", "102"]
+        assert result["search_metadata"]["sort"] == "top"
+
+    def test_latest_sorts_newest_first(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            return TOP_RSS
+
+        wire(monkeypatch, ["https://a.example"], http=http, session=FakeSession([]))
+        result = search(SearchRequest(query="Claude", sort="latest", limit=2))
+        assert calls and "f=tweets" in calls[0]
+        assert [tweet["id"] for tweet in result["tweets"]] == ["102", "101"]
+
+    def test_top_health_capability_is_separate(self, monkeypatch):
+        health = []
+
+        def record(instance, ok, capability="timeline_rss", error=None):
+            health.append((instance, ok, capability, error))
+
+        monkeypatch.setattr(search_module.instances_mod, "record_result", record)
+        wire(monkeypatch, ["https://a.example"], http=lambda url, timeout=10: TOP_RSS, session=FakeSession([]))
+        result = search(SearchRequest(query="Claude", sort="top", limit=1))
+        assert result["tweets"]
+        assert health and health[0][2] == "search_top_rss"
+
+    def test_top_browser_capability_name(self):
+        request = SearchRequest(query="Claude", sort="top")
+        assert search_module._capability(request, "browser") == "search_top_html"
+        assert search_module._capability(request, "rss") == "search_top_rss"
+        latest = SearchRequest(query="Claude")
+        assert search_module._capability(latest, "browser") == "search_html"
+
+    def test_invalid_sort_is_rejected_cleanly(self):
+        result = search(SearchRequest(query="Claude", sort="bogus"))
+        assert result["tweets"] == []
+        assert "unsupported sort" in result["search_metadata"]["error"].lower()
 
 
 class TestQueryVerification:

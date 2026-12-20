@@ -45,6 +45,8 @@ CAPABILITIES = (
     "timeline_html",
     "search_rss",
     "search_html",
+    "search_top_rss",
+    "search_top_html",
     "status_html",
 )
 DEFAULT_CAPABILITY = "timeline_rss"

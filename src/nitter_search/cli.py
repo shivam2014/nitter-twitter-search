@@ -35,6 +35,12 @@ Examples:
     target = parser.add_argument_group("what to search")
     target.add_argument("--query", "-q", help="Search text")
     target.add_argument("--user", "-u", help="Twitter username to scope the search to")
+    target.add_argument(
+        "--sort",
+        choices=("latest", "top"),
+        default="latest",
+        help="Ranking mode for --query: latest (newest, f=tweets) or top (X relevance, f=top)",
+    )
     target.add_argument("--since", "--start-date", dest="since", help="Earliest date (YYYY-MM-DD)")
     target.add_argument("--until", "--end-date", dest="until", help="Latest date (YYYY-MM-DD)")
     target.add_argument(
@@ -122,6 +128,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     request = SearchRequest(
         user=args.user,
         query=args.query,
+        sort=args.sort,
         since=args.since,
         until=args.until,
         limit=args.limit,

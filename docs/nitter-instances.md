@@ -34,7 +34,7 @@ Candidates are ordered by:
 
 Health memory lives in `.../nitter-search/health.json` and is stored per URL
 and per capability (`timeline_rss`, `timeline_html`, `search_rss`,
-`search_html`, `status_html`), with atomic writes. When every candidate has
+`search_html`, `search_top_rss`, `search_top_html`, `status_html`), with atomic writes. When every candidate has
 recently failed for the requested capability, discovery refreshes once.
 
 ## Per-instance behaviour that matters

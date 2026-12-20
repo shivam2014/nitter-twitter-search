@@ -125,6 +125,7 @@ class TestRequestBuilding:
             [
                 "--user", "NASA",
                 "--query", "mars",
+                "--sort", "top",
                 "--since", "2026-10-01",
                 "--until", "2026-10-26",
                 "--limit", "5",
@@ -139,6 +140,7 @@ class TestRequestBuilding:
         request = captured["request"]
         assert request.user == "NASA"
         assert request.query == "mars"
+        assert request.sort == "top"
         assert request.since == "2026-10-01"
         assert request.limit == 5
         assert request.filters == ["media"]

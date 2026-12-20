@@ -32,6 +32,19 @@ nitter-search --query "mars" --filter links --filter quotes
 Repeat `--filter` to combine. Unknown values are rejected rather than silently
 dropped, so a typo cannot quietly widen your search.
 
+## Ranking modes
+
+```bash
+nitter-search --query "claude" --sort latest   # newest tweets (f=tweets, default)
+nitter-search --query "claude" --sort top      # X relevance/engagement (f=top)
+```
+
+`latest` maps to Nitter's Latest tab, sorted newest-first after verification.
+`top` maps to X's Top ranking; the mirror's ranked order is preserved, so older
+popular tweets can rank above newer ones. Mirror support for Top varies and is
+tracked separately in health memory. Aliases `recent`/`newest` and
+`relevant`/`relevance` are accepted.
+
 ## Engagement floors
 
 ```bash
@@ -44,12 +57,15 @@ transferred and parsed. Negative values are rejected.
 ## What the client does on top
 
 - Results are de-duplicated by status id.
-- Results are sorted newest-first by `date`, with undated tweets last.
+- With `sort=latest` (default) results are sorted newest-first by `date`, with
+  undated tweets last. With `sort=top` the mirror's relevance order is kept.
 - `--exclude-replies` drops reply items from timeline results.
-- `limit` is applied after sorting, so you get the newest N, not the first N.
+- `limit` is applied after ordering, so you get the top N for that mode.
+- Local verification understands quoted phrases, OR, negation and operators
+  such as `from:`; operators the mirror accepts are passed through in `q=`.
 
 ## What is not supported
 
-- Full-text operators such as `from:`, `to:`, `filter:verified`, `lang:`.
-  Mirrors differ in what they pass through, so behaviour would be unreliable.
+- Operators a particular mirror drops or rejects. They are passed in `q=`, but
+  mirror support for `filter:verified`, `lang:` and similar operators varies.
 - Media download. `media` contains URLs; fetching them is left to the caller.
