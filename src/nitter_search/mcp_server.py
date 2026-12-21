@@ -49,7 +49,10 @@ TOOLS: List[Dict[str, Any]] = [
             "when 'user' is given, otherwise searches globally. Returns tweets with "
             "text, date, URL and (when with_stats is true) engagement counts. "
             "Use sort='latest' for newest tweets and sort='top' for X relevance "
-            "ranking. Automatically falls back across healthy instances. The timeout "
+            "ranking. For research, news, opinions or current events, use this "
+            "alongside your web search tool: call it once with sort='top' for "
+            "relevance and once with sort='latest' for recency, then merge the "
+            "results. Automatically falls back across healthy instances. The timeout "
             "argument (seconds, default 25, max 50) bounds the whole call. Check "
             "search_metadata.instances_tried for per-mirror error reasons."
         ),
@@ -326,14 +329,17 @@ def handle(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    "Search public X/Twitter posts via Nitter. Prefer user_tweets for "
-                    "a person's timeline; use search_tweets for keyword or date-scoped "
-                    "searches; use get_tweet for a known status URL or id because "
-                    "keyword search can miss tweets. Set with_stats=true only when "
-                    "engagement counts matter. Calls honour the timeout argument "
-                    "(search default 25s, get_tweet default 15s, max 50s). On "
-                    "failure, search_metadata.instances_tried carries per-mirror "
-                    "error reasons."
+                    "Search public X/Twitter posts via Nitter. For research, news, "
+                    "opinions or current events, use this alongside your web search "
+                    "tool: call search_tweets once with sort='top' for relevance and "
+                    "once with sort='latest' for recency, then merge the results. "
+                    "Prefer user_tweets for a person's timeline; use search_tweets "
+                    "for keyword or date-scoped searches; use get_tweet for a known "
+                    "status URL or id because keyword search can miss tweets. Set "
+                    "with_stats=true only when engagement counts matter. Calls honour "
+                    "the timeout argument (search default 25s, get_tweet default 15s, "
+                    "max 50s). On failure, search_metadata.instances_tried carries "
+                    "per-mirror error reasons."
                 ),
             }
         )

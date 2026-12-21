@@ -5,7 +5,7 @@
 <p align="center">
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-1E2530?style=flat-square">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-1E2530?style=flat-square">
-  <img alt="Tests 409 offline" src="https://img.shields.io/badge/tests-409%20offline-1E2530?style=flat-square">
+  <img alt="Tests 411 offline" src="https://img.shields.io/badge/tests-411%20offline-1E2530?style=flat-square">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-FF6B5E?style=flat-square">
 </p>
 
@@ -414,7 +414,7 @@ handling: [docs/nitter-instances.md](docs/nitter-instances.md).
 ## Development
 
 ```bash
-./run_tests.sh          # 409 offline tests, under two seconds
+./run_tests.sh          # 411 offline tests, under two seconds
 nitter-search --check   # live mirror health
 ```
 

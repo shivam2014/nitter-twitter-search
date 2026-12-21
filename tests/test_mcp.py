@@ -46,6 +46,15 @@ class TestHandshake:
         assert "timeout" in instructions.lower()
         assert "instances_tried" in instructions
 
+    def test_instructions_guide_research_search_with_both_sorts(self):
+        response = handle(rpc("initialize", {}))
+        instructions = response["result"]["instructions"]
+        assert "web search" in instructions.lower()
+        assert "research" in instructions.lower()
+        assert "sort='top'" in instructions
+        assert "sort='latest'" in instructions
+        assert "merge the results" in instructions
+
     def test_notifications_get_no_response(self):
         assert handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
@@ -100,6 +109,14 @@ class TestToolCatalog:
         assert "timeout" in search.lower()
         assert "instances_tried" in user
         assert "timeout" in user.lower()
+
+    def test_search_description_guides_research_use(self):
+        search = TOOLS[0]["description"]
+        assert "web search" in search.lower()
+        assert "research" in search.lower()
+        assert "sort='top'" in search
+        assert "sort='latest'" in search
+        assert "merge the results" in search
 
 
 class TestTrim:
