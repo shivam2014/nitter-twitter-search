@@ -1,89 +1,136 @@
 <p align="center">
-  <img src="assets/readme/hero.svg" width="100%" alt="nitter-search: public X/Twitter posts without an API key. Mirrors fail; the search keeps going across public Nitter pools.">
+  <img src="assets/readme/hero.svg" width="100%" alt="nitter-search: public X/Twitter search without an API key, with latest and top ranking modes and known-link lookup, exposed as MCP tools, CLI and Python.">
 </p>
 
 <p align="center">
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-1E2530?style=flat-square">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-1E2530?style=flat-square">
-  <img alt="Tests 411 offline" src="https://img.shields.io/badge/tests-411%20offline-1E2530?style=flat-square">
+  <img alt="Tests 412 offline" src="https://img.shields.io/badge/tests-412%20offline-1E2530?style=flat-square">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-FF6B5E?style=flat-square">
 </p>
 
-Public Nitter mirrors are volunteer-run and they die constantly. Most scrapers
-break when that happens, because a mirror URL is baked into the code. This one
-discovers mirrors at runtime, prefers the cheapest transport that works, falls
-back across instances, and remembers which ones failed.
+Public X/Twitter search without an API key. `nitter-search` works as an MCP
+server, CLI and Python library. It merges two public Nitter trackers, ranks
+mirrors by what actually works, sweeps RSS before touching a browser, and
+keeps one deadline across every fallback. When a mirror dies, the call moves
+on.
 
-Three ways in: MCP tools for agents, a CLI for scripts, a Python function for
-everything else.
+## What a run looks like
 
-## What a call looks like
-
-Trimmed from a real run (`--query "mars rover" --limit 3 --stats`):
+Trimmed from a live call (`search_tweets(query="Claude", limit=3, sort="latest")`):
 
 ```json
 {
   "search_metadata": {
-    "user": null,
-    "query": "mars rover",
-    "mirror_used": "https://nitter.netbub.com",
-    "method": "browser",
+    "query": "Claude",
+    "sort": "latest",
+    "mirror_used": "https://xcopy.uk",
+    "method": "rss",
+    "status": "ok",
     "total": 3,
     "error": null,
     "instances_tried": [
-      {"url": "https://nitter.netbub.com", "ok": true, "method": "browser", "error": null}
+      {"url": "https://xcopy.uk", "ok": true, "method": "rss", "status": "ok", "error": null, "tweets": 28}
     ]
   },
   "tweets": [
     {
-      "id": "2114976333751025928",
-      "url": "https://nitter.netbub.com/engineers_feed/status/2114976333751025928#m",
-      "text": "Japan's MMX spacecraft just left Earth for Phobos, Mars's tiny, lumpy, mysterious moon...",
-      "date": "2026-10-27T07:03:00Z",
-      "author": "engineers_feed",
-      "likes": 11
+      "id": "2136204809133003123",
+      "url": "https://xcopy.uk/JBrowss/status/2136204809133003123#m",
+      "text": "I’m using Claude and grok bot, having teams of sub agents work on this as much as I can afford",
+      "date": "2026-12-24T20:58:09Z",
+      "author": "JBrowss",
+      "likes": null
     }
   ]
 }
 ```
 
-`method` says where the data came from: `rss`, `browser`, `http` or `rss`
-fallback for a known status link. `rss` is the fast path and leaves counts
-`null`; `browser` renders the page and fills them in. `instances_tried` is the
-receipt: read it before believing an empty result.
+`method` says where the data came from: `rss` over plain HTTP, `browser` for a
+rendered page with engagement counts, or `http` for a known status link. RSS
+leaves counts `null`. `status`, `error` and `instances_tried` are the receipt:
+read them before trusting an empty result. Every tweet carries `id`, `url`,
+`text`, `date` (ISO 8601 UTC), `author`, `author_name`, `likes`, `replies`,
+`retweets`, `views`, `is_retweet`, `retweeted_by`, `quote`, `pinned` and
+`media` URLs.
 
-Every tweet carries `id`, `url`, `text`, `date` (ISO 8601 UTC), `author`,
-`author_name`, `likes`, `replies`, `retweets`, `views`, `is_retweet`,
-`retweeted_by`, `quote`, `pinned`, and `media` URLs.
+## Why it holds up
+
+<p align="center">
+  <img src="assets/readme/flow.svg" width="100%" alt="Four stages: normalise the request, discover mirrors from two public trackers with a six hour cache and capability health, resolve over RSS first with a bounded browser fallback and one deadline, return verified tweets with instances_tried; get_tweet sweeps eight mirrors in parallel.">
+</p>
+
+- **Two trackers, per-capability health.** Mirrors are merged from `status.d420.de`
+  and `status.d420.net` (different Nitter forks and pools), cached for six hours,
+  filtered against known-dead hosts, and combined with verified seed mirrors.
+  Timeline RSS, search RSS, Top search, rendered HTML and status pages are rated
+  separately per mirror. `NITTER_INSTANCES` pins your own instance first.
+- **RSS first, browser only when needed.** Timeline and search RSS answer over
+  plain HTTP. Challenge pages (Anubis, Gandalf, DogWAF, Cloudflare) are detected
+  structurally, never from words inside a tweet, and then handed to a bounded
+  browser fallback. A browser goes first only for engagement counts or
+  multi-page timelines.
+- **One hard deadline.** Every call has a total time budget covering HTTP
+  requests, slow or chunked responses and browser startup. Partial results are
+  returned instead of hanging past the budget.
+- **Recent and relevant modes.** `sort="latest"` maps to Nitter's `f=tweets`
+  and returns newest first. `sort="top"` maps to `f=top` and keeps X's
+  relevance/engagement order. Both work through MCP, CLI and Python.
+- **Results are verified.** Some mirrors ignore the query and return a generic
+  timeline. Matching tweets are checked before they are accepted, including
+  quoted phrases, OR, negation and operators such as `from:`.
+- **Known links resolve directly.** `get_tweet` sweeps up to eight mirrors for
+  `/<user>/status/<id>` in parallel, then checks mirror RSS feeds, then runs a
+  bounded browser pass. A known link can resolve when keyword search misses it
+  or a single mirror is down.
+- **Honest diagnostics.** `instances_tried` records the transport, status,
+  tweet count and failure reason for each mirror that was tried.
 
 ## Install
+
+Requires Python 3.9+.
 
 ```bash
 git clone https://github.com/shivam2014/nitter-twitter-search.git
 cd nitter-twitter-search
-pip install -e .
+python3 -m pip install -e .
 ```
 
-Optional, for mirrors that fingerprint the browser:
+This installs two commands: `nitter-search` (CLI) and `nitter-search-mcp`
+(stdio MCP server). If `pip` is blocked by an externally managed Python, use a
+virtualenv or `uv tool install`.
+
+Browser fallback uses Playwright Chromium or an installed Google Chrome.
+Camoufox is optional, for mirrors that fingerprint stock browsers:
 
 ```bash
-pip install -e '.[camoufox]' && camoufox fetch
+python3 -m pip install -e '.[camoufox]' && camoufox fetch
 ```
 
-Without Camoufox it still works: it falls back to Playwright's Chromium, then to
-an installed Google Chrome, then to RSS-only mode.
+The tool still works without Camoufox. RSS and HTTP paths need no browser, and
+browser fallback degrades to Playwright Chromium, then Chrome.
 
 ## Use
 
-### Set up with your MCP harness
+### MCP tools
 
-`pip install -e .` installs two commands: `nitter-search` (CLI) and
-`nitter-search-mcp` (stdio MCP server). There is no API key, account, URL or
-environment variable to configure. Register `nitter-search-mcp` as a local
-stdio server named `nitter` in whichever host you use.
+Register `nitter-search-mcp` as a local stdio server named `nitter`. There is no
+API key, account, URL or environment variable to configure.
+
+| Tool | Use it for |
+|------|------------|
+| `search_tweets` | Keyword, date, filter and ranking search. `sort="latest"` returns newest; `sort="top"` returns X relevance. |
+| `get_tweet` | One tweet from an X/Nitter status URL or id. |
+| `user_tweets` | A user's recent timeline. |
+| `list_nitter_instances` | The mirror list; `probe=true` tests live feeds. |
+
+The server's instructions also tell agents to use `search_tweets` alongside
+their web search tool for research, news, opinions and current events: once
+with `sort="top"` for relevance, once with `sort="latest"` for recency, then
+merge the results.
 
 Standard config for hosts that read `mcpServers` (Claude Desktop, Cursor,
-Windsurf, Cline, and most others):
+Windsurf, Cline and most others):
 
 ```json
 {
@@ -96,7 +143,7 @@ Windsurf, Cline, and most others):
 }
 ```
 
-If the host cannot find the command, use its absolute path from
+If the host cannot find the command, use the absolute path from
 `command -v nitter-search-mcp` (macOS/Linux) or `where nitter-search-mcp`
 (Windows) as `command`. On Windows, if your host needs a shell wrapper, use
 `"command": "cmd", "args": ["/c", "nitter-search-mcp"]`.
@@ -110,8 +157,7 @@ claude mcp list
 ```
 
 Use `--scope project` to share the config in `.mcp.json`, or omit `--scope`
-for a local server only in the current project. Restart Claude Code if the
-server list does not refresh automatically.
+for a local server only in the current project.
 
 </details>
 
@@ -122,14 +168,14 @@ server list does not refresh automatically.
 codex mcp add nitter -- nitter-search-mcp
 ```
 
-Or edit `~/.codex/config.toml` directly:
+Or edit `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.nitter]
 command = "nitter-search-mcp"
 ```
 
-Start Codex and run `/mcp` to confirm the `nitter` server and its tools appear.
+Start Codex and run `/mcp` to confirm the server and tools appear.
 
 </details>
 
@@ -160,77 +206,34 @@ Check with `opencode mcp list`.
 </details>
 
 <details>
-<summary>Claude Desktop</summary>
+<summary>Claude Desktop, Cursor, VS Code, Windsurf and others</summary>
 
-Add the standard `mcpServers` block above to:
-
-- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
-- Linux: `~/.config/Claude/claude_desktop_config.json`
-
-Restart Claude Desktop after saving.
-
-</details>
-
-<details>
-<summary>Cursor</summary>
-
-Add the standard `mcpServers` block to `~/.cursor/mcp.json` (global) or
-`.cursor/mcp.json` (project), then reload the MCP servers from Cursor Settings
--> MCP. You can also add a new MCP server there with command
-`nitter-search-mcp` and no arguments.
+- **Claude Desktop:** add the standard `mcpServers` block to
+  `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS),
+  `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or
+  `~/.config/Claude/claude_desktop_config.json` (Linux), then restart.
+- **Cursor:** add the standard block to `~/.cursor/mcp.json` (global) or
+  `.cursor/mcp.json` (project), then reload MCP servers in Cursor Settings.
+- **VS Code:** create `.vscode/mcp.json` with
+  `{"servers":{"nitter":{"type":"stdio","command":"nitter-search-mcp"}}}`, or run
+  `code --add-mcp '{"name":"nitter","command":"nitter-search-mcp"}'`.
+- **Windsurf:** add the standard block to
+  `~/.codeium/windsurf/mcp_config.json` and refresh MCP servers.
+- **Any other host:** use the standard block or the host's "add stdio MCP
+  server" UI with command `nitter-search-mcp` and no arguments. Some hosts use a
+  different top-level key or require `"type": "stdio"`; keep `command`/`args` the
+  same.
 
 </details>
 
 <details>
-<summary>VS Code</summary>
-
-Create `.vscode/mcp.json` (or add to your user MCP config):
-
-```json
-{
-  "servers": {
-    "nitter": {
-      "type": "stdio",
-      "command": "nitter-search-mcp"
-    }
-  }
-}
-```
-
-Or run:
-
-```bash
-code --add-mcp '{"name":"nitter","command":"nitter-search-mcp"}'
-```
-
-</details>
-
-<details>
-<summary>Windsurf</summary>
-
-Add the standard `mcpServers` block to
-`~/.codeium/windsurf/mcp_config.json`, then refresh MCP servers in Windsurf.
-
-</details>
-
-<details>
-<summary>Other MCP hosts</summary>
-
-Use the standard `mcpServers` block above, or the host's own "add stdio MCP
-server" UI with command `nitter-search-mcp` and no arguments. Some hosts use a
-different top-level key or require `"type": "stdio"`; follow your host's MCP
-documentation for the wrapper and keep the `command`/`args` the same.
-
-</details>
-
-#### For agents: set this up for the user
+<summary>For agents: install and register automatically</summary>
 
 If a user asks you to install or enable this toolkit:
 
-1. Check whether the server exists: `command -v nitter-search-mcp` on
-   macOS/Linux, or `where nitter-search-mcp` on Windows.
-2. If it is missing, install it without prompting for interpretation details:
+1. Check `command -v nitter-search-mcp` on macOS/Linux, or
+   `where nitter-search-mcp` on Windows.
+2. If missing, install it:
 
    ```bash
    git clone https://github.com/shivam2014/nitter-twitter-search.git \
@@ -239,72 +242,58 @@ If a user asks you to install or enable this toolkit:
    ```
 
    Optional browser support:
-
-   ```bash
-   python3 -m pip install -e "$HOME/.local/share/nitter-twitter-search[camoufox]" && camoufox fetch
-   ```
-
-   The tool still works without Camoufox, using Playwright Chromium, Chrome or
-   RSS. If `pip` is blocked by an externally managed Python, install into a
-   virtualenv or with `uv tool` and use that environment's
-   `nitter-search-mcp` path.
+   `python3 -m pip install -e "$HOME/.local/share/nitter-twitter-search[camoufox]" && camoufox fetch`.
+   If `pip` is externally managed, use a virtualenv or `uv tool` and use that
+   environment's `nitter-search-mcp` path.
 3. Register a **stdio** MCP server named `nitter` in the harness you are
-   running in, using that harness's CLI (commands above) or its MCP config.
-   Merge into existing config; do not overwrite other servers. Prefer the
-   absolute path to `nitter-search-mcp` if the harness has a minimal `PATH`.
-4. Reload or restart the MCP connection, then verify by calling
-   `list_nitter_instances` and `get_tweet` on a known status URL. If the
-   harness cannot modify its own MCP config, use the CLI (`nitter-search`) or
-   Python API instead and tell the user what to register.
+   running in, using its CLI or MCP config. Merge into existing config; do not
+   overwrite other servers. Prefer the absolute path to `nitter-search-mcp` if
+   the harness has a minimal `PATH`.
+4. Reload or restart the MCP connection, then verify with
+   `list_nitter_instances` and `get_tweet` on a known status URL. If the harness
+   cannot change its own config, use the CLI or Python API and tell the user what
+   to register.
 
-A user can also paste this into an agent:
+Or paste this into an agent:
 
 > Install and register the MCP server from
 > https://github.com/shivam2014/nitter-twitter-search in this harness, then
 > verify it with `list_nitter_instances`.
 
-After setup, four MCP tools should appear: `user_tweets` (a timeline, ~2s),
-`search_tweets` (keywords, dates, filters, ranking mode), `get_tweet` (a
-single tweet by status URL or id), and `list_nitter_instances`. `search_tweets`
-takes `sort="latest"` for the newest tweets or `sort="top"` for X's
-relevance/engagement ranking. The server keeps a warm browser and a warm
-instance list between calls. Search calls take a `timeout` argument (default
-25s, max 50s), and `instances_tried` keeps the per-mirror error reason.
-`get_tweet` sweeps public mirrors in parallel, so one dead or challenge-gated
-host cannot block a working one.
+</details>
 
-### From the shell
+### CLI
 
 ```bash
 nitter-search --user NASA --limit 5
 nitter-search --user elonmusk --query tesla --since 2026-10-01
 nitter-search --query "mars rover" --filter media --min-faves 100 --stats
-nitter-search --query "Claude" --sort top    # X relevance ranking (f=top)
-nitter-search --query "Claude" --sort latest # newest tweets (f=tweets, default)
-nitter-search --check                 # which mirrors answer right now
+nitter-search --query "Claude" --sort top     # X relevance (f=top)
+nitter-search --query "Claude" --sort latest  # newest (f=tweets, default)
+nitter-search --check                         # live mirror probe
 ```
 
-`--text` prints one tweet per line, `--ndjson` one JSON object per line,
-`--instance URL` pins a mirror. Output is JSON on stdout, diagnostics on stderr.
+`--text` prints one tweet per line, `--ndjson` emits one JSON object per line,
+`--instance URL` pins a mirror, and `--timeout` sets the total budget (default
+30 seconds). Output is JSON on stdout; diagnostics go to stderr.
 
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | Tweets returned |
-| `1` | Every mirror failed — run `--check` |
+| `1` | Every mirror failed |
 | `2` | Protected or missing account |
 | `3` | No results for that query or range |
 
-### From Python
+### Python
 
 ```python
 from nitter_search import search_tweets
 from nitter_search.status import get_tweet
 
-result = search_tweets(user="NASA", limit=10)
-for tweet in result["tweets"]:
+timeline = search_tweets(user="NASA", limit=10)
+for tweet in timeline["tweets"]:
     print(tweet["date"], tweet["text"])
 
-# Newest tweets (Nitter f=tweets) and X relevance ranking (Nitter f=top)
 recent = search_tweets(query="Claude", limit=10, sort="latest")
 relevant = search_tweets(query="Claude", limit=10, sort="top")
 
@@ -312,50 +301,11 @@ one = get_tweet("https://x.com/Chenvi91/status/2134410562746679336?s=19")
 print(one["tweet"]["author"], one["tweet"]["text"])
 ```
 
-### As an agent skill
+### Agent skill
 
-Point an agent at [`SKILL.md`](SKILL.md). It documents the tool calls, the
-result envelope, and the failure modes worth retrying — the MCP server is the
-same package, so both paths share the fallback logic.
-
-## Why it holds up
-
-<p align="center">
-  <img src="assets/readme/flow.svg" width="100%" alt="Four stages: normalise the request, discover healthy mirrors from public Nitter trackers with a six hour cache, try RSS first and the browser on challenge, return the envelope with the instances tried.">
-</p>
-
-- **Two public trackers, not one list.** Healthy mirrors are merged from
-  `status.d420.de` and `status.d420.net` (different Nitter forks and pools),
-  cached for six hours, filtered against known-dead hosts, and combined with
-  verified seed mirrors. `NITTER_INSTANCES` pins your own instance first.
-  `nitter.net` has been offline since 2024 and is skipped by name.
-- **RSS before browsers.** Timeline and search RSS are plain HTTP and answer in
-  about a second. RSS is swept across candidates before a bounded browser
-  fallback runs; a browser goes first only for engagement counts or multi-page
-  timelines.
-- **Challenge pages are classified structurally.** Anubis, Gandalf, DogWAF and
-  Cloudflare gates are detected from titles and notice elements, never from
-  words inside a tweet, then cleared in a browser with cookies reused.
-- **Per-capability health memory.** Timeline RSS, search RSS, Top search,
-  rendered HTML and status pages are tracked separately per mirror. A search
-  failure does not sink a working timeline, and a valid empty answer never
-  counts as a failure.
-- **One hard deadline.** Every call has a total time budget covering HTTP
-  requests, chunked/slow responses and browser startup. Partial results are
-  returned rather than hanging past the budget.
-- **Recent and relevant modes.** Nitter exposes X's Latest tab as
-  `f=tweets` and its Top/relevance tab as `f=top`; the toolkit passes
-  `sort="latest"` or `sort="top"` through CLI, MCP and Python. Latest sorts
-  newest-first; Top preserves the mirror's ranked order.
-- **Results are verified.** Some mirrors ignore the query and answer with a
-  generic timeline; every token of the query is checked before a tweet is
-  accepted. Quotes, OR, negation and operators like `from:` are understood.
-- **Direct status lookup with parallel fallback.** `get_tweet` sweeps up to
-  eight public mirrors for `/<user>/status/<id>` in parallel, then checks
-  mirror RSS feeds and a bounded browser pass. A known link still resolves when
-  one mirror or one pool is down.
-- **Honest diagnostics.** `search_metadata.instances_tried` says which mirror
-  was tried, over which transport, its status and why it was dropped.
+[`SKILL.md`](SKILL.md) documents the tool calls, result envelope, setup commands
+and failure modes worth retrying. The MCP server is the same package, so both
+paths share the same fallback logic.
 
 ## Filters and ranking
 
@@ -366,9 +316,9 @@ nitter-search --query "mars" --filter media --min-faves 100 --min-retweets 10
 nitter-search --query "Claude" --sort top
 ```
 
-| Filter | Flag | Notes |
+| Option | Flag | Notes |
 |--------|------|-------|
-| Ranking | `--sort latest\|top` | `latest` = newest (`f=tweets`, default); `top` = X relevance/engagement ranking (`f=top`) |
+| Ranking | `--sort latest\|top` | `latest` = newest (`f=tweets`, default); `top` = X relevance/engagement (`f=top`) |
 | Date range | `--since`, `--until` | `YYYY-MM-DD`, inclusive |
 | Media | `--filter media` | images, video, GIFs |
 | Links | `--filter links` | tweets containing URLs |
@@ -378,59 +328,56 @@ nitter-search --query "Claude" --sort top
 | Minimum retweets | `--min-retweets N` | |
 | Minimum replies | `--min-replies N` | |
 
-Full parameter list: [docs/api.md](docs/api.md). Mirror behaviour and status
-handling: [docs/nitter-instances.md](docs/nitter-instances.md).
+Full parameter list: [docs/api.md](docs/api.md). Mirror behaviour:
+[docs/nitter-instances.md](docs/nitter-instances.md). Filter reference:
+[docs/filters-reference.md](docs/filters-reference.md).
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| `No matching distribution found for camoufox>=0.5.0` | The `[camoufox]` extra was requested from an index that does not carry 0.5.x | Install without the extra (`pip install -e .`); the Chrome and RSS fallbacks still work |
-| `No usable browser` | No Camoufox payload, Chromium, or Chrome found | `camoufox fetch`, or `playwright install chromium`, or install Google Chrome |
-| `Every instance failed` | All candidate mirrors refused | check `instances_tried[].error`, then pin a working one with `--instance` or `NITTER_INSTANCES` |
-| Keyword search misses a known tweet | Mirrors may not index every status | fetch it with `get_tweet`, or pin a working mirror with `--instance` |
-| Always `method: rss`, counts are `null` | RSS carries no engagement data | add `--stats` to use the browser path |
+| `Every instance failed` | All candidate mirrors refused | Read `instances_tried[].error`, then pin a mirror with `--instance` or `NITTER_INSTANCES` |
+| Keyword search misses a known tweet | Mirrors may not index every status | Fetch it with `get_tweet` |
+| `No usable browser` | Browser fallback is unavailable | `playwright install chromium`, install Google Chrome, or `pip install -e '.[camoufox]' && camoufox fetch` |
+| Counts are `null` | RSS carries no engagement data | Add `--stats` / `with_stats=True` to use the browser path |
+| `No matching distribution found for camoufox` | Your package index lacks the optional extra | Install without it; RSS, Chromium and Chrome fallbacks still work |
 
 ## Limits
 
-- Public mirrors rate limit hard and several tracker hostnames can be aliases of
-  one backend (the Teapawt pool shares one backend). Public status-page coverage
-  can therefore be narrower than the host count suggests. A single call can
-  return nothing; retry or pin another instance. Every call is bounded by
-  `timeout` (25s in MCP, 30s in CLI).
-- Some mirrors disable search entirely ("Search has been disabled due to abuse").
-  Those are skipped and the timeline endpoints still work.
-- Protected accounts, deleted tweets, and age-restricted media are unreachable.
-- `sort="top"` uses X's own relevance/engagement ranking, not semantic search,
-  so it can return older popular tweets. Mirror support for Top varies and is
-  tracked separately from Latest in health memory.
-- Some mirrors serve cached RSS search results that lag minutes or hours behind
-  their HTML search. `sort="latest"` is sorted newest-first, but retry or pin
-  another mirror if extremely fresh results matter.
-- RSS returns the newest ~20 items. Ask for more and the browser path paginates.
-- This scrapes public pages through third-party mirrors. Use it for research and
-  monitoring at a human pace, not for bulk harvesting.
+- Public mirrors rate limit hard, and several tracker hostnames can be aliases
+  of one backend (the Teapawt pool shares one backend). Coverage can be narrower
+  than the host count suggests. Every call is bounded by `timeout` (25s in MCP,
+  30s in CLI).
+- Some mirrors disable search entirely. Those are skipped; timeline endpoints
+  may still work.
+- Protected accounts, deleted tweets and age-restricted media are unreachable.
+- `sort="top"` is X's relevance/engagement ranking, not semantic search, so it
+  can rank older popular tweets above new ones. Mirror support varies and is
+  tracked separately from Latest.
+- Some mirrors serve cached RSS results that lag behind their HTML search.
+  `sort="latest"` returns newest-first, but retry or pin another mirror if
+  freshness matters.
+- RSS returns the newest ~20 items; ask for more and the browser path paginates.
+- Camoufox is an optional backend and does not guarantee every challenge clears.
+- Use this for research and monitoring at a human pace, not bulk harvesting.
 
 ## Development
 
 ```bash
-./run_tests.sh          # 411 offline tests, under two seconds
+./run_tests.sh          # 412 offline tests, under two seconds
 nitter-search --check   # live mirror health
 ```
 
 Tests never touch the network: HTTP payloads come from `tests/fixtures/`,
 captured from live instances, and browser calls are faked. Passing them proves
-the fallback logic, not that any public mirror is alive today; use
-`nitter-search --check` for live health. See [tests/TESTING.md](tests/TESTING.md)
-for the fixture map and why v1's "73 passing tests" were passing without
-testing anything.
+the fallback logic, not that any public mirror is alive today. See
+[tests/TESTING.md](tests/TESTING.md) for the fixture map.
 
-Live smoke checks on 2026-12-20: `get_tweet` on
-`https://x.com/Chenvi91/status/2134410562746679336?s=19` returned the tweet via
-`xcopy.uk` in 2.04s and via the Teapawt pool (`xitter.gq`) in 0.36s; a keyword
-timeline search returned through `nitter.cf` RSS in 2.62s. `search_tweets`
-for "Claude" with `sort="top"` returned ranked results via `xcopy.uk` RSS in
-0.29s, and `sort="latest"` returned newest-first results in 2.55s.
+Live checks in December 2026: `search_tweets(query="Claude", limit=3)` returned
+in 1.8 seconds for `sort="latest"` and 1.2 seconds for `sort="top"`, both via
+`xcopy.uk` RSS. `get_tweet` on a known status URL returned via `xitter.cf` HTTP
+in 2.2 seconds, and parallel fallback resolved links when earlier mirrors were
+challenged or rate limited.
 
 ```
 src/nitter_search/
@@ -449,6 +396,4 @@ src/nitter_search/
 
 MIT. See [LICENSE](LICENSE).
 
-Built as an agent skill; the MCP server and CLI came later. Originally created
-with [Hermes Agent](https://github.com/NousResearch/hermes-agent), rewritten for
-v2 after public Nitter instances changed shape.
+Originally built as an agent skill with [Hermes Agent](https://github.com/NousResearch/hermes-agent); the MCP server, CLI, Python API and direct status lookup were added as the project grew.

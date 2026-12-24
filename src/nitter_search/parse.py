@@ -384,10 +384,14 @@ def parse_rss_feed(xml: str, instance: str) -> List[Dict[str, Any]]:
 
         href = text_of(item, "link")
         guid = text_of(item, "guid")
+        raw_id = guid or extract_status_id(href)
+        # Some mirrors put a full status URL in <guid>; normalise it to the
+        # numeric status id so dedupe and callers see the same id everywhere.
+        status_id = extract_status_id(raw_id) or raw_id
         creator = text_of(item, dc_creator, "creator")
         tweets.append(
             {
-                "id": guid or extract_status_id(href),
+                "id": status_id,
                 "url": rewrite_host(href, instance) if href else None,
                 "text": text,
                 "date": parse_timestamp(text_of(item, "pubDate", "pubdate")),

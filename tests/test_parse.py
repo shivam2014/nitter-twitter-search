@@ -134,6 +134,21 @@ class TestRssFeed:
             for media in tweet["media"]:
                 assert media.startswith("https://nitter.netbub.com/")
 
+    def test_url_guid_is_normalised_to_status_id(self):
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Search</title>
+<item>
+  <title>No cursor. No Claude.</title>
+  <link>http://x.example/user/status/1908638138399945182#m</link>
+  <guid>http://x.example/user/status/1908638138399945182#m</guid>
+  <pubDate>Sat, 05 Apr 2025 21:49:27 GMT</pubDate>
+  <description>&lt;p&gt;No Claude&lt;/p&gt;</description>
+</item>
+</channel></rss>"""
+        tweets = parse_rss_feed(xml, "https://x.example")
+        assert tweets[0]["id"] == "1908638138399945182"
+        assert tweets[0]["url"].startswith("https://x.example/user/status/1908638138399945182")
+
     def test_malformed_feed_is_empty(self):
         assert parse_rss_feed("<rss><item>unclosed", INSTANCE) == []
         assert parse_rss_feed("not xml at all", INSTANCE) == []
