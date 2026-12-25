@@ -33,6 +33,7 @@ class TestHandshake:
         )
         assert response["result"]["protocolVersion"] == "2025-06-18"
         assert response["result"]["serverInfo"]["name"] == "nitter-twitter-search"
+        assert response["result"]["serverInfo"]["version"] == nitter_search.__version__
         assert "tools" in response["result"]["capabilities"]
 
     def test_initialize_without_version_uses_default(self):

@@ -19,7 +19,7 @@ from .search import SearchRequest, scrape, search
 from .transport import BrowserSession, TransportError
 from .urls import build_profile_url, build_search_url
 
-__version__ = "2.1.0"
+__version__ = "2.1.1"
 
 __all__ = [
     "BrowserSession",

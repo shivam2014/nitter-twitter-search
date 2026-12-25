@@ -122,7 +122,8 @@ brew install nitter-search
 
 This installs the `nitter-search` CLI and `nitter-search-mcp` server. Browser
 fallback still uses Playwright Chromium or an installed Google Chrome; the
-formula caveats show how to add them.
+formula caveats show how to add them. The tap checks for new releases hourly
+and updates its formula, so the main repo needs no tap token.
 
 ## Use
 
@@ -414,8 +415,8 @@ git push origin v2.1.0
 The release workflow tests the tag, builds the wheel and sdist, checks them
 with Twine, and publishes a GitHub Release with generated notes and
 `SHA256SUMS`. A tag that does not match the package version fails the workflow.
-When the `HOMEBREW_TAP_TOKEN` repository secret is set, it also updates
-`Formula/nitter-search.rb` in `shivam2014/homebrew-tap`.
+The separate Homebrew tap checks for the latest release hourly and updates its
+formula without needing a token in this repository.
 
 Live checks in December 2026: `search_tweets(query="Claude", limit=3)` returned
 in 1.8 seconds for `sort="latest"` and 1.2 seconds for `sort="top"`, both via

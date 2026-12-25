@@ -25,6 +25,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
+from . import __version__
 from . import instances as instances_mod
 from . import status
 from .search import SearchRequest, search
@@ -32,7 +33,7 @@ from .transport import get_default_session, shutdown_default_session
 from .urls import ValidationError
 
 SERVER_NAME = "nitter-twitter-search"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = __version__
 DEFAULT_PROTOCOL = "2025-06-18"
 IDLE_SHUTDOWN = 600.0
 DEFAULT_SEARCH_TIMEOUT = 25.0
