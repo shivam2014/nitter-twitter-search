@@ -374,6 +374,19 @@ captured from live instances, and browser calls are faked. Passing them proves
 the fallback logic, not that any public mirror is alive today. See
 [tests/TESTING.md](tests/TESTING.md) for the fixture map.
 
+CI runs the suite on Python 3.9 through 3.13 for every push and pull request.
+To cut a release, update the version in `pyproject.toml` and
+`src/nitter_search/__init__.py`, commit it, then push a matching tag:
+
+```bash
+git tag v2.1.0
+git push origin v2.1.0
+```
+
+The release workflow tests the tag, builds the wheel and sdist, checks them
+with Twine, and publishes a GitHub Release with generated notes and
+`SHA256SUMS`. A tag that does not match the package version fails the workflow.
+
 Live checks in December 2026: `search_tweets(query="Claude", limit=3)` returned
 in 1.8 seconds for `sort="latest"` and 1.2 seconds for `sort="top"`, both via
 `xcopy.uk` RSS. `get_tweet` on a known status URL returned via `xitter.cf` HTTP
