@@ -362,7 +362,8 @@ def _http_get(url: str, timeout: float = 8.0) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         charset = response.headers.get_content_charset() or "utf-8"
-        return response.read().decode(charset, errors="replace")
+        body: bytes = response.read()
+        return body.decode(charset, errors="replace")
 
 
 def _read_cache() -> List[Dict[str, Any]]:
@@ -485,11 +486,11 @@ def discover(
     for host in hosts:
         if not isinstance(host, dict):
             continue
-        url = host.get("url")
-        if not url:
+        host_url = host.get("url")
+        if not host_url:
             continue
         try:
-            normalized = _checked_instance(url)
+            normalized = _checked_instance(host_url)
         except (ValueError, TypeError):
             continue
         if _hostname(normalized) in KNOWN_DEAD or normalized in seen:
