@@ -32,6 +32,7 @@ from .urls import (
     normalize_instance,
     normalize_sort,
     normalize_username,
+    with_original_images,
 )
 
 MAX_PAGES = 5
@@ -256,16 +257,11 @@ def _fetch_rss(request: SearchRequest, instance: str, budget: float) -> Outcome:
         outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
         return outcome
 
-    tweets = parse_rss_feed(payload, instance, original_images=request.original_images)
+    tweets = parse_rss_feed(payload, instance)
     if not tweets and ".timeline-item" in payload:
         # A few mirrors serve rendered HTML for /rss URLs; parse it instead
         # of throwing away a valid response.
-        tweets = parse_html_timeline(
-            payload,
-            instance,
-            include_replies=request.include_replies,
-            original_images=request.original_images,
-        )
+        tweets = parse_html_timeline(payload, instance, include_replies=request.include_replies)
     tweets = _verify_tweets(request, tweets)
     outcome = Outcome("rss", "ok" if tweets else "empty", tweets=tweets)
     outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -346,10 +342,7 @@ def _fetch_browser(
             )
 
         page_tweets = parse_html_timeline(
-            payload,
-            instance,
-            include_replies=request.include_replies,
-            original_images=request.original_images,
+            payload, instance, include_replies=request.include_replies
         )
         if not page_tweets and ".timeline-item" in payload:
             return Outcome(
@@ -464,6 +457,8 @@ def _compose_metadata(
             partial=bool(partial),
             error=None,
         )
+        if request.original_images:
+            tweets = [with_original_images(tweet) for tweet in tweets]
         envelope["tweets"] = tweets
         return envelope
 

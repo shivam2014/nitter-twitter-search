@@ -15,6 +15,7 @@ from nitter_search.parse import (
     parse_rss_feed,
     parse_timestamp,
 )
+from nitter_search.urls import original_photo_url
 
 INSTANCE = "https://nitter.jaydenha.uk"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -37,8 +38,8 @@ class TestOriginalImages:
     )
     def test_photo_urls(self, url, expected):
         original = f"https://pbs.twimg.com/media/{expected}"
-        assert canonical_media_url(url, INSTANCE, original_images=True) == original
-        assert canonical_media_url(original, INSTANCE, original_images=True) == original
+        assert original_photo_url(canonical_media_url(url, INSTANCE)) == original
+        assert original_photo_url(original) == original
 
     @pytest.mark.parametrize(
         "url",
@@ -52,7 +53,7 @@ class TestOriginalImages:
         ],
     )
     def test_other_media_unchanged(self, url):
-        assert canonical_media_url(url, INSTANCE, original_images=True) == url
+        assert original_photo_url(url) == url
 
 
 class TestCounts:

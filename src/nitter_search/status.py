@@ -28,6 +28,7 @@ from .transport import (
     TransportError,
     http_get,
 )
+from .urls import with_original_images
 
 DEFAULT_STATUS_TIMEOUT = 15.0
 MAX_CANDIDATES = 8
@@ -181,10 +182,10 @@ def _envelope(
 
 
 def _pick_tweet(
-    body: str, instance: str, status_id: str, original_images: bool
+    body: str, instance: str, status_id: str
 ) -> Optional[Dict[str, Any]]:
     try:
-        tweets = parse_html_timeline(body, instance, original_images=original_images)
+        tweets = parse_html_timeline(body, instance)
     except Exception:
         return None
     if not tweets:
@@ -236,7 +237,7 @@ def _iter_parallel(
 
 
 def _http_probe(
-    base: str, page_url: str, status_id: str, timeout: float, original_images: bool
+    base: str, page_url: str, status_id: str, timeout: float
 ) -> Dict[str, Any]:
     started = time.monotonic()
     try:
@@ -269,7 +270,7 @@ def _http_probe(
     state = classify_page(body)
     elapsed = int((time.monotonic() - started) * 1000)
     if state == "ok":
-        tweet = _pick_tweet(body, base, status_id, original_images)
+        tweet = _pick_tweet(body, base, status_id)
         if tweet is not None:
             return {
                 "ok": True,
@@ -304,9 +305,7 @@ def _http_probe(
     }
 
 
-def _rss_probe(
-    base: str, user: str, status_id: str, timeout: float, original_images: bool
-) -> Dict[str, Any]:
+def _rss_probe(base: str, user: str, status_id: str, timeout: float) -> Dict[str, Any]:
     started = time.monotonic()
     try:
         body = http_get(f"{base}/{user}/rss", timeout=timeout)
@@ -326,7 +325,7 @@ def _rss_probe(
             "error": _combine_errors("rss", state),
             "elapsed_ms": elapsed,
         }
-    tweets = parse_rss_feed(body, base, original_images=original_images)
+    tweets = parse_rss_feed(body, base)
     for tweet in tweets:
         if str(tweet.get("id") or "") == str(status_id):
             return {
@@ -490,7 +489,7 @@ def get_tweet(
         return _envelope(
             status_id=status_id,
             user=resolved_user,
-            tweet=tweet,
+            tweet=with_original_images(tweet) if original_images else tweet,
             mirror_used=base,
             method=method,
             error=None,
@@ -512,7 +511,7 @@ def get_tweet(
                     (
                         base,
                         lambda b=base, u=page_url, t=http_timeout: _http_probe(
-                            b, u, status_id, t, original_images
+                            b, u, status_id, t
                         ),
                     )
                 )
@@ -568,7 +567,7 @@ def get_tweet(
                 (
                     base,
                     lambda b=base, t=rss_timeout: _rss_probe(
-                        b, resolved_user, status_id, t, original_images
+                        b, resolved_user, status_id, t
                     ),
                 )
                 for base in rss_candidates
@@ -649,7 +648,7 @@ def get_tweet(
                         elapsed_ms=int((time.monotonic() - started) * 1000),
                     )
                     continue
-                tweet = _pick_tweet(rendered, base, status_id, original_images)
+                tweet = _pick_tweet(rendered, base, status_id)
                 if tweet is not None:
                     finalize(
                         base,

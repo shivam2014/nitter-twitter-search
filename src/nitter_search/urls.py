@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
-from typing import Iterable, Optional
-from urllib.parse import urlencode, urlparse
+from typing import Any, Dict, Iterable, Optional
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 STATUS_ID_RE = re.compile(r"/status/(\d+)")
@@ -253,3 +253,33 @@ def rewrite_host(url: Optional[str], instance: str) -> Optional[str]:
     suffix = f"?{parsed.query}" if parsed.query else ""
     fragment = f"#{parsed.fragment}" if parsed.fragment else ""
     return f"{base}{parsed.path}{suffix}{fragment}"
+
+
+def original_photo_url(url: Optional[str]) -> Optional[str]:
+    """Request the original size of a canonical Twitter photo URL."""
+    if not url:
+        return url
+    parsed = urlparse(url)
+    if parsed.hostname != "pbs.twimg.com":
+        return url
+    path, _, embedded_query = unquote(parsed.path).partition("?")
+    match = re.fullmatch(
+        r"/media/([a-zA-Z0-9_-]+)(?:\.(jpe?g|png|webp))?(?::(?:thumb|small|medium|large|orig))?",
+        path,
+    )
+    if not match:
+        return url
+    photo_id, extension = match.groups()
+    base = f"https://pbs.twimg.com/media/{photo_id}"
+    if extension:
+        return f"{base}.{extension}?name=orig"
+    image_format = parse_qs(embedded_query or parsed.query).get("format", [""])[0]
+    if image_format in ("jpg", "jpeg", "png", "webp"):
+        return f"{base}?format={image_format}&name=orig"
+    return url
+
+
+def with_original_images(tweet: Dict[str, Any]) -> Dict[str, Any]:
+    if not tweet.get("media"):
+        return tweet
+    return {**tweet, "media": [original_photo_url(url) for url in tweet["media"]]}
