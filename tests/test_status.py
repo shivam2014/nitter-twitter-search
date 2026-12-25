@@ -19,7 +19,7 @@ DISABLED_PAGE = "<html><body>Search has been disabled due to abuse</body></html>
 MISSING_PAGE = "<html><body><span>User not found</span></body></html>"
 
 
-def make_tweet_html(status_id="123", user="NASA", text="Hello from the status page"):
+def make_tweet_html(status_id="123", user="NASA", text="Hello from the status page", extra=""):
     return f"""<html><body><div class="timeline">
       <div class="timeline-item ">
         <a class="tweet-link" href="/{user}/status/{status_id}#m"></a>
@@ -31,6 +31,7 @@ def make_tweet_html(status_id="123", user="NASA", text="Hello from the status pa
             <a href="/{user}/status/{status_id}#m" title="Dec 19, 2026 · 1:02 PM UTC">Dec 19</a>
           </span>
           <div class="tweet-content">{text}</div>
+          {extra}
         </div>
       </div>
     </div></body></html>"""
@@ -274,15 +275,148 @@ class TestHttpSuccess:
         assert result["tweet"]["id"] == "123"
         assert result["tweet"]["text"] == "Wanted tweet"
 
-    def test_falls_back_to_first_tweet_when_no_id_matches(self, monkeypatch):
+    def test_rejects_unrelated_tweet_over_http_and_browser(self, monkeypatch):
         patch_candidates(monkeypatch, ["https://a.example"])
         patch_record_result(monkeypatch)
         patch_http(monkeypatch, make_tweet_html(status_id="999", text="Only tweet"))
+        browser_calls, _ = patch_browser(monkeypatch, make_tweet_html(status_id="1234"))
 
         result = status.get_tweet("https://x.com/NASA/status/123")
 
-        assert result["tweet"]["id"] == "999"
-        assert result["tweet"]["text"] == "Only tweet"
+        assert browser_calls
+        assert result["tweet"] is None
+        assert "no matching tweet" in result["search_metadata"]["instances_tried"][0]["error"]
+
+    def test_media_only_status_keeps_its_own_id_and_attachments(self, monkeypatch):
+        patch_candidates(monkeypatch, ["https://a.example"])
+        patch_record_result(monkeypatch)
+        media = '<div class="attachments"><img src="/pic/media%2Fphoto.jpg"></div>'
+        page = make_status_page(
+            make_tweet_html(text="", extra=media),
+            make_tweet_html(status_id="999", text="Reply"),
+        )
+        calls = patch_http(monkeypatch, page)
+
+        tweet = status.get_tweet("123", user="NASA")["tweet"]
+
+        assert tweet["id"] == "123"
+        assert tweet["text"] == ""
+        assert tweet["media"] == ["https://pbs.twimg.com/media/photo.jpg"]
+        assert "article" not in tweet
+        assert len(calls) == 1
+
+
+def article_status(href="/i/article/123", card_class="article-card", text=""):
+    card = f"""<div class="{card_class} card large">
+      <a class="card-container" href="{href}">
+        <h2 class="card-title">Card title</h2>
+        <p class="card-description">Preview only</p>
+      </a></div>"""
+    post = make_tweet_html(text=text, extra=card).replace(
+        '<a class="tweet-link" href="/NASA/status/123#m"></a>', ""
+    )
+    return make_status_page(post, make_tweet_html(status_id="999", text="Reply"))
+
+
+class TestArticles:
+    @pytest.fixture(autouse=True)
+    def mirror(self, monkeypatch):
+        patch_candidates(monkeypatch, ["https://a.example"])
+        patch_record_result(monkeypatch)
+
+    def test_fetches_full_article_within_budget(self, monkeypatch):
+        page = article_status()
+        article = """<div class="article-page"><article class="article-body">
+          <h1 class="article-title">Full &amp; final</h1>
+          <div class="article-author"><a class="article-date" href="/NASA/status/123">Dec 19</a>
+            <p>Byline</p><div class="tweet-stats">42</div></div>
+          <p>Read <a href="/other">this</a>!</p><h2>Steps</h2>
+          <ul><li>One</li><li><strong>Two</strong></li></ul>
+          <blockquote>Last<br>line</blockquote></article></div><p>Footer</p>"""
+        calls = patch_http(monkeypatch, lambda url: article if "/article/" in url else page)
+
+        result = status.get_tweet("123", user="NASA", timeout=2)
+
+        tweet = result["tweet"]
+        assert tweet["id"] == "123"
+        assert tweet["author"] == "NASA"
+        assert tweet["text"] == ""
+        assert tweet["article"] == {
+            "url": "https://a.example/i/article/123",
+            "title": "Full & final",
+            "text": "Read this!\n\nSteps\n\nOne\n\nTwo\n\nLast\nline",
+        }
+        assert len(calls) == 2
+        assert calls[1]["url"] == tweet["article"]["url"]
+        assert 0 < calls[1]["timeout"] < calls[0]["timeout"] <= 2
+
+    def test_user_article_path_reuses_browser_session(self, monkeypatch):
+        patch_http(monkeypatch, CHALLENGE_PAGE)
+        page = article_status("/NASA/article/123", card_class="", text="Caption")
+        article = """<div class="note"><article><h1>Title</h1>
+          <div class="author"><p>Author</p></div><p>Body</p></article></div>"""
+        calls, sessions = patch_browser(
+            monkeypatch, lambda url: article if "/article/" in url else page
+        )
+
+        tweet = status.get_tweet("123", user="NASA")["tweet"]
+
+        assert tweet["text"] == "Caption"
+        assert tweet["article"]["text"] == "Body"
+        assert calls[1]["url"] == "https://a.example/NASA/article/123"
+        assert len(sessions) == 1 and sessions[0].closed
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            status.TransportError("timeout"),
+            CHALLENGE_PAGE,
+            '<article class="article-body"><a class="article-date" href="/NASA/status/999"></a>'
+            "<p>Wrong article</p></article>",
+        ],
+    )
+    def test_missing_body_keeps_title_and_null_text(self, monkeypatch, response):
+        patch_http(monkeypatch, lambda url: response if "/article/" in url else article_status())
+
+        result = status.get_tweet("123", user="NASA", allow_browser=False)
+
+        assert result["search_metadata"]["error"] is None
+        assert result["tweet"]["id"] == "123"
+        assert result["tweet"]["article"]["title"] == "Card title"
+        assert result["tweet"]["article"]["text"] is None
+
+    @pytest.mark.parametrize("href", ["https://other.example/i/article/123", "/i/article/999"])
+    def test_never_follows_unrelated_card_links(self, monkeypatch, href):
+        calls = patch_http(monkeypatch, article_status(href))
+        tweet = status.get_tweet("123", user="NASA")["tweet"]
+        assert tweet["id"] == "123"
+        assert tweet["article"]["text"] is None
+        assert len(calls) == 1
+
+    def test_quoted_card_does_not_belong_to_the_status(self, monkeypatch):
+        quote = """<div class="quote"><div class="tweet-content">Quote</div>
+          <div class="article-card"><a href="/i/article/999">Title</a></div></div>"""
+        calls = patch_http(monkeypatch, make_tweet_html(text="Comment", extra=quote))
+        tweet = status.get_tweet("123", user="NASA")["tweet"]
+        assert tweet["text"] == "Comment"
+        assert tweet["quote"] == "Quote"
+        assert "article" not in tweet
+        assert len(calls) == 1
+
+    def test_slow_article_does_not_lose_the_status(self, monkeypatch):
+        def http(url):
+            if "/article/" in url:
+                time.sleep(0.6)
+                return '<article class="article-body"><p>Late</p></article>'
+            return article_status()
+
+        calls = patch_http(monkeypatch, http)
+        started = time.monotonic()
+        tweet = status.get_tweet("123", user="NASA", timeout=0.15)["tweet"]
+        assert time.monotonic() - started < 0.45
+        assert tweet["id"] == "123"
+        assert tweet["article"]["text"] is None
+        assert len(calls) == 2
 
 
 class TestBrowserFallback:
