@@ -112,6 +112,15 @@ browser fallback degrades to Playwright Chromium, then Chrome.
 
 ## Use
 
+To request original-size photos in `media`, set `original_images=true` on the
+`get_tweet`, `search_tweets` or `user_tweets` MCP tool. In Python, pass
+`original_images=True` to `get_tweet` or `search_tweets`. For CLI searches and
+timelines, use `nitter-search --user NASA --original-images`.
+
+This changes photo URLs such as `…/media/abc.jpg?name=small&format=webp` to
+`…/media/abc.jpg?name=orig`. It leaves video thumbnails and cards alone.
+The option is off by default and never downloads the images.
+
 ### MCP tools
 
 Register `nitter-search-mcp` as a local stdio server named `nitter`. There is no

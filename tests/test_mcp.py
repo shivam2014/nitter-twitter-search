@@ -88,6 +88,13 @@ class TestToolCatalog:
             assert timeout["maximum"] == 50
             assert timeout["default"] == 25
 
+    def test_original_images_schema(self):
+        for tool in TOOLS:
+            if tool["name"] in ("search_tweets", "user_tweets", "get_tweet"):
+                option = tool["inputSchema"]["properties"]["original_images"]
+                assert option["type"] == "boolean"
+                assert option["default"] is False
+
     def test_get_tweet_schema(self):
         tool = next(item for item in TOOLS if item["name"] == "get_tweet")
         assert "search" in tool["description"].lower()
@@ -282,6 +289,13 @@ class TestTimeoutPassing:
         mcp.call_tool("search_tweets", args)
         assert captured_search["timeout"] == expected
 
+    @pytest.mark.parametrize("tool", ["search_tweets", "user_tweets"])
+    def test_original_images_is_forwarded(self, captured_search, tool):
+        mcp.call_tool(tool, {"user": "NASA"})
+        assert captured_search["original_images"] is False
+        mcp.call_tool(tool, {"user": "NASA", "original_images": True})
+        assert captured_search["original_images"] is True
+
     def test_user_tweets_timeout_is_clamped(self, captured_search):
         mcp.call_tool("user_tweets", {"user": "NASA", "timeout": 100})
         assert captured_search["timeout"] == 50.0
@@ -292,7 +306,7 @@ class TestTimeoutPassing:
         "args,expected_ref,expected_timeout",
         [
             ({"url": "https://x.com/u/status/123"}, "https://x.com/u/status/123", 15.0),
-            ({"id": "123", "user": "NASA"}, "123", 15.0),
+            ({"id": "123", "user": "NASA", "original_images": True}, "123", 15.0),
             ({"id": 123, "user": "NASA", "timeout": 99}, "123", 50.0),
             ({"id": "123", "user": "NASA", "timeout": 0}, "123", 1.0),
             (
@@ -320,6 +334,7 @@ class TestTimeoutPassing:
         assert captured["timeout"] == expected_timeout
         assert captured["user"] == args.get("user")
         assert captured["instance"] == args.get("instance")
+        assert captured["original_images"] is args.get("original_images", False)
 
 
     def test_search_sort_is_forwarded(self, monkeypatch):

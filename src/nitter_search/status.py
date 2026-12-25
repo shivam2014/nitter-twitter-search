@@ -181,10 +181,10 @@ def _envelope(
 
 
 def _pick_tweet(
-    body: str, instance: str, status_id: str
+    body: str, instance: str, status_id: str, original_images: bool
 ) -> Optional[Dict[str, Any]]:
     try:
-        tweets = parse_html_timeline(body, instance)
+        tweets = parse_html_timeline(body, instance, original_images=original_images)
     except Exception:
         return None
     if not tweets:
@@ -236,7 +236,7 @@ def _iter_parallel(
 
 
 def _http_probe(
-    base: str, page_url: str, status_id: str, timeout: float
+    base: str, page_url: str, status_id: str, timeout: float, original_images: bool
 ) -> Dict[str, Any]:
     started = time.monotonic()
     try:
@@ -269,7 +269,7 @@ def _http_probe(
     state = classify_page(body)
     elapsed = int((time.monotonic() - started) * 1000)
     if state == "ok":
-        tweet = _pick_tweet(body, base, status_id)
+        tweet = _pick_tweet(body, base, status_id, original_images)
         if tweet is not None:
             return {
                 "ok": True,
@@ -304,7 +304,9 @@ def _http_probe(
     }
 
 
-def _rss_probe(base: str, user: str, status_id: str, timeout: float) -> Dict[str, Any]:
+def _rss_probe(
+    base: str, user: str, status_id: str, timeout: float, original_images: bool
+) -> Dict[str, Any]:
     started = time.monotonic()
     try:
         body = http_get(f"{base}/{user}/rss", timeout=timeout)
@@ -324,7 +326,7 @@ def _rss_probe(base: str, user: str, status_id: str, timeout: float) -> Dict[str
             "error": _combine_errors("rss", state),
             "elapsed_ms": elapsed,
         }
-    tweets = parse_rss_feed(body, base)
+    tweets = parse_rss_feed(body, base, original_images=original_images)
     for tweet in tweets:
         if str(tweet.get("id") or "") == str(status_id):
             return {
@@ -349,9 +351,11 @@ def get_tweet(
     instance: Optional[str] = None,
     timeout: float = 15.0,
     allow_browser: bool = True,
+    original_images: bool = False,
 ) -> Dict[str, Any]:
     """Fetch one tweet by status URL or numeric id.
 
+    Set ``original_images=True`` to request original-size photo URLs in ``media``.
     Returns ``{"search_metadata": {...}, "tweet": {...} or None}``. Network,
     classification and timeout failures are reported in the envelope's
     ``error`` field instead of raised.
@@ -508,7 +512,7 @@ def get_tweet(
                     (
                         base,
                         lambda b=base, u=page_url, t=http_timeout: _http_probe(
-                            b, u, status_id, t
+                            b, u, status_id, t, original_images
                         ),
                     )
                 )
@@ -564,7 +568,7 @@ def get_tweet(
                 (
                     base,
                     lambda b=base, t=rss_timeout: _rss_probe(
-                        b, resolved_user, status_id, t
+                        b, resolved_user, status_id, t, original_images
                     ),
                 )
                 for base in rss_candidates
@@ -645,7 +649,7 @@ def get_tweet(
                         elapsed_ms=int((time.monotonic() - started) * 1000),
                     )
                     continue
-                tweet = _pick_tweet(rendered, base, status_id)
+                tweet = _pick_tweet(rendered, base, status_id, original_images)
                 if tweet is not None:
                     finalize(
                         base,

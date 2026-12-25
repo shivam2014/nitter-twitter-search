@@ -65,6 +65,7 @@ class SearchRequest:
     include_replies: bool = True
     timeout: float = DEFAULT_TIMEOUT
     browser: Optional[BrowserSession] = None
+    original_images: bool = False
 
     def validate(self) -> "SearchRequest":
         self.user = normalize_username(self.user)
@@ -255,11 +256,16 @@ def _fetch_rss(request: SearchRequest, instance: str, budget: float) -> Outcome:
         outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
         return outcome
 
-    tweets = parse_rss_feed(payload, instance)
+    tweets = parse_rss_feed(payload, instance, original_images=request.original_images)
     if not tweets and ".timeline-item" in payload:
         # A few mirrors serve rendered HTML for /rss URLs; parse it instead
         # of throwing away a valid response.
-        tweets = parse_html_timeline(payload, instance, include_replies=request.include_replies)
+        tweets = parse_html_timeline(
+            payload,
+            instance,
+            include_replies=request.include_replies,
+            original_images=request.original_images,
+        )
     tweets = _verify_tweets(request, tweets)
     outcome = Outcome("rss", "ok" if tweets else "empty", tweets=tweets)
     outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -340,7 +346,10 @@ def _fetch_browser(
             )
 
         page_tweets = parse_html_timeline(
-            payload, instance, include_replies=request.include_replies
+            payload,
+            instance,
+            include_replies=request.include_replies,
+            original_images=request.original_images,
         )
         if not page_tweets and ".timeline-item" in payload:
             return Outcome(

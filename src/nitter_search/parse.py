@@ -223,7 +223,28 @@ _TWIMG_MEDIA_PREFIXES = (
 )
 
 
-def canonical_media_url(url: Optional[str], instance: str) -> Optional[str]:
+def _original_photo_url(path: str, query: str) -> Optional[str]:
+    path, _, embedded_query = path.partition("?")
+    match = re.fullmatch(
+        r"/(?:pic/(?:orig/)?)?media/([a-zA-Z0-9_-]+)(?:\.(jpe?g|png|webp))?"
+        r"(?::(?:thumb|small|medium|large|orig))?",
+        path,
+    )
+    if not match:
+        return None
+    photo_id, extension = match.groups()
+    base = f"https://pbs.twimg.com/media/{photo_id}"
+    if extension:
+        return f"{base}.{extension}?name=orig"
+    image_format = parse_qs(embedded_query or query).get("format", [""])[0]
+    if image_format in ("jpg", "jpeg", "png", "webp"):
+        return f"{base}?format={image_format}&name=orig"
+    return None
+
+
+def canonical_media_url(
+    url: Optional[str], instance: str, *, original_images: bool = False
+) -> Optional[str]:
     """Return a stable media URL instead of a mirror-rewritten one.
 
     Nitter HTML and RSS feeds usually expose absolute ``pbs.twimg.com`` media
@@ -241,6 +262,12 @@ def canonical_media_url(url: Optional[str], instance: str) -> Optional[str]:
     parsed = urlparse(raw)
     host = (parsed.hostname or "").lower()
     path = unquote(parsed.path or "")
+    if original_images:
+        if host and host != "pbs.twimg.com" and host != urlparse(instance).hostname:
+            return raw
+        photo = _original_photo_url(path, parsed.query)
+        if photo:
+            return photo
     if host == "twimg.com" or host.endswith(".twimg.com"):
         return raw
     if path.startswith("/pic/media/") or path.startswith("/pic/orig/media/"):
@@ -305,7 +332,7 @@ def _stat_lookup(item) -> Dict[str, Optional[int]]:
 
 
 def parse_html_timeline(
-    html: str, instance: str, include_replies: bool = True
+    html: str, instance: str, include_replies: bool = True, *, original_images: bool = False
 ) -> List[Dict[str, Any]]:
     """Extract tweets from a Nitter timeline or search result page."""
     soup = BeautifulSoup(html or "", "html.parser")
@@ -368,7 +395,7 @@ def parse_html_timeline(
                 "quote": _inline_text(quoted) or None,
                 "pinned": pinned,
                 "media": [
-                    canonical_media_url(img.get("src"), instance)
+                    canonical_media_url(img.get("src"), instance, original_images=original_images)
                     for img in item.select(".attachments img, .still-image img")
                     if img.get("src")
                 ],
@@ -399,7 +426,9 @@ def _strip_html(fragment: str) -> str:
     return _clean_text(BeautifulSoup(fragment or "", "html.parser").get_text("\n", strip=True))
 
 
-def parse_rss_feed(xml: str, instance: str) -> List[Dict[str, Any]]:
+def parse_rss_feed(
+    xml: str, instance: str, *, original_images: bool = False
+) -> List[Dict[str, Any]]:
     """Extract tweets from a Nitter RSS feed (``/<user>/rss`` or search feed).
 
     RSS is parsed with the standard library's ElementTree rather than an HTML
@@ -454,7 +483,7 @@ def parse_rss_feed(xml: str, instance: str) -> List[Dict[str, Any]]:
                 "quote": None,
                 "pinned": False,
                 "media": [
-                    canonical_media_url(img.get("src"), instance)
+                    canonical_media_url(img.get("src"), instance, original_images=original_images)
                     for img in BeautifulSoup(description, "html.parser").find_all("img")
                     if img.get("src")
                 ],

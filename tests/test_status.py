@@ -158,6 +158,18 @@ class TestParseStatusReference:
 
 
 class TestHttpSuccess:
+    def test_original_images_opt_in(self, monkeypatch):
+        patch_candidates(monkeypatch, ["https://a.example"])
+        patch_record_result(monkeypatch)
+        photo = "https://pbs.twimg.com/media/HaU4SjYbwAAAIrK.jpg"
+        preview = f"{photo}?name=small&format=webp"
+        html = make_tweet_html(text=f'Hi <span class="attachments"><img src="{preview}"></span>')
+        patch_http(monkeypatch, html)
+
+        assert status.get_tweet("123", user="NASA")["tweet"]["media"] == [preview]
+        result = status.get_tweet("123", user="NASA", original_images=True)
+        assert result["tweet"]["media"] == [f"{photo}?name=orig"]
+
     def test_fetches_status_page_over_http(self, monkeypatch):
         candidates = patch_candidates(monkeypatch, ["https://a.example"])
         records = patch_record_result(monkeypatch)

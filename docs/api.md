@@ -14,6 +14,7 @@ def search_tweets(
     with_stats: bool = False,
     instance: Optional[str] = None,
     sort: str = "latest",
+    original_images: bool = False,
     **kwargs,
 ) -> Dict[str, Any]
 ```
@@ -26,6 +27,7 @@ def search_tweets(
 | `until` | str | `None` | `YYYY-MM-DD` |
 | `limit` | int | `20` | Max tweets; `0` returns immediately |
 | `with_stats` | bool | `False` | Use a browser so counts are populated |
+| `original_images` | bool | `False` | Request original-size photo URLs in `media` |
 | `instance` | str | `None` | Pin one mirror instead of discovering |
 | `sort` | str | `"latest"` | Ranking for query searches: `latest` (`f=tweets`, newest) or `top` (`f=top`, X relevance); aliases `recent`/`relevant` accepted |
 
@@ -71,7 +73,7 @@ Raises nothing for bad input: validation failures come back in
 | `nitter_search.parse.count_to_int("1.2K")` | `1200` |
 | `nitter_search.instances.discover(force=False, capabilities=[...])` | Instance records, best first |
 | `nitter_search.instances.check_all(limit=8)` | Live probe of timeline RSS and search RSS |
-| `nitter_search.status.get_tweet(url_or_id, user=None)` | Single tweet by status URL or id |
+| `nitter_search.status.get_tweet(url_or_id, user=None, original_images=False)` | Single tweet by status URL or id |
 | `nitter_search.query.matches_query(text, query)` | Local query verification |
 | `nitter_search.transport.BrowserSession()` | Reusable browser for many fetches |
 
@@ -90,6 +92,7 @@ nitter-search [--user HANDLE] [--query TEXT] [options]
 | `--filter` | Repeatable: `media`, `links`, `quotes`, `replies` |
 | `--min-faves`, `--min-retweets`, `--min-replies` | Engagement floors |
 | `--limit` | Max tweets (default 20) |
+| `--original-images` | Return original-size URLs for attached photos |
 | `--stats` | Collect engagement counts via browser |
 | `--no-browser` | RSS only |
 | `--exclude-replies` | Drop replies |
@@ -121,5 +124,7 @@ Exit codes: `0` success, `1` transport failure, `2` protected or missing account
 }
 ```
 
-Tools: `search_tweets`, `user_tweets`, `list_nitter_instances`. Responses carry
-both `content[0].text` (JSON string) and `structuredContent` (object).
+`search_tweets`, `user_tweets` and `get_tweet` accept `original_images` (boolean,
+default `false`) to request original-size photo URLs. The server also exposes
+`list_nitter_instances`. Responses carry both `content[0].text` (JSON string)
+and `structuredContent` (object).

@@ -60,6 +60,8 @@ Examples:
     output.add_argument("--ndjson", action="store_true", help="Emit one JSON tweet per line")
     output.add_argument("--text", action="store_true", help="Emit tweet text only")
     output.add_argument("--pretty", action="store_true", help="Indent JSON output")
+    output.add_argument("--original-images", action="store_true",
+                        help="Return original-size URLs for attached photos")
 
     runtime = parser.add_argument_group("runtime")
     runtime.add_argument("--instance", action="append", help="Pin a Nitter instance, repeatable")
@@ -138,6 +140,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         min_replies=args.min_replies,
         instances=(args.instance or args.mirror),
         with_stats=args.stats,
+        original_images=args.original_images,
         allow_browser=not args.no_browser,
         include_replies=not args.exclude_replies,
         timeout=args.timeout,
