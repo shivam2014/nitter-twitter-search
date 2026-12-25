@@ -5,7 +5,7 @@
 <p align="center">
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-1E2530?style=flat-square">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-1E2530?style=flat-square">
-  <img alt="Tests 414 offline" src="https://img.shields.io/badge/tests-414%20offline-1E2530?style=flat-square">
+  <img alt="Tests 442 offline" src="https://img.shields.io/badge/tests-442%20offline-1E2530?style=flat-square">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-FF6B5E?style=flat-square">
   <img alt="CI" src="https://github.com/shivam2014/nitter-twitter-search/actions/workflows/ci.yml/badge.svg">
 </p>
@@ -380,7 +380,7 @@ Full parameter list: [docs/api.md](docs/api.md). Mirror behaviour:
 ## Development
 
 ```bash
-./run_tests.sh          # 414 offline tests, under two seconds
+./run_tests.sh          # 442 offline tests, under two seconds
 nitter-search --check   # live mirror health
 ```
 

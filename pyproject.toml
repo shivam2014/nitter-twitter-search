@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nitter-twitter-search"
-version = "2.0.0"
+version = "2.1.0"
 description = "Search Twitter/X through Nitter mirrors, with automatic instance discovery and browser fallback"
 readme = "README.md"
 license = { text = "MIT" }
