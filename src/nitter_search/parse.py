@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Iterator, List, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -213,6 +213,54 @@ def classify_page(text: str) -> str:
     return "ok"
 
 
+_TWIMG_MEDIA_PREFIXES = (
+    "/media/",
+    "/amplify_video_thumb/",
+    "/ext_tw_video_thumb/",
+    "/tweet_video_thumb/",
+    "/card_img/",
+    "/semantic_cores/",
+)
+
+
+def canonical_media_url(url: Optional[str], instance: str) -> Optional[str]:
+    """Return a stable media URL instead of a mirror-rewritten one.
+
+    Nitter HTML and RSS feeds usually expose absolute ``pbs.twimg.com`` media
+    URLs. Rewriting those to the serving mirror creates 404s, so preserve
+    Twitter CDN URLs and map legacy Nitter proxy paths (``/pic/...`` or
+    mirror-hosted ``/media/...``) back to the canonical CDN host.
+    """
+    if not url:
+        return None
+    raw = html_module.unescape(str(url)).strip()
+    if not raw:
+        return None
+    if raw.startswith("//"):
+        raw = f"https:{raw}"
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    path = unquote(parsed.path or "")
+    if host == "twimg.com" or host.endswith(".twimg.com"):
+        return raw
+    if path.startswith("/pic/media/") or path.startswith("/pic/orig/media/"):
+        prefix = "/pic/orig/media/" if path.startswith("/pic/orig/media/") else "/pic/media/"
+        tail = path[len(prefix):].lstrip("/")
+        tail = re.sub(r":(?:thumb|small|medium|large|orig)$", "", tail)
+        if tail.startswith("media/"):
+            tail = tail[len("media/"):]
+        if tail:
+            return f"https://pbs.twimg.com/media/{quote(tail, safe='.-_~')}"
+    for prefix in _TWIMG_MEDIA_PREFIXES:
+        if path.startswith(prefix):
+            suffix = f"?{parsed.query}" if parsed.query else ""
+            encoded_path = quote(path, safe="/.-_~")
+            return f"https://pbs.twimg.com{encoded_path}{suffix}"
+    if host:
+        return raw
+    return rewrite_host(raw, instance)
+
+
 def _clean_text(value: Optional[str]) -> str:
     if not value:
         return ""
@@ -320,7 +368,7 @@ def parse_html_timeline(
                 "quote": _inline_text(quoted) or None,
                 "pinned": pinned,
                 "media": [
-                    rewrite_host(img.get("src"), instance)
+                    canonical_media_url(img.get("src"), instance)
                     for img in item.select(".attachments img, .still-image img")
                     if img.get("src")
                 ],
@@ -406,7 +454,7 @@ def parse_rss_feed(xml: str, instance: str) -> List[Dict[str, Any]]:
                 "quote": None,
                 "pinned": False,
                 "media": [
-                    rewrite_host(img.get("src"), instance)
+                    canonical_media_url(img.get("src"), instance)
                     for img in BeautifulSoup(description, "html.parser").find_all("img")
                     if img.get("src")
                 ],

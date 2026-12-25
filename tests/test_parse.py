@@ -108,6 +108,32 @@ class TestHtmlTimeline:
         assert parse_html_timeline("<html><body></body></html>", INSTANCE) == []
 
 
+    def test_html_legacy_pic_media_is_normalized(self):
+        html = """<div class="timeline-item"><div class="tweet-body">
+        <a class="tweet-link" href="/NASA/status/123#m"></a>
+        <span class="username">@NASA</span>
+        <div class="tweet-content">Hi</div>
+        <div class="attachments"><img src="/pic/media%2FHVbziVaWQAAxGi1.jpg%3Athumb"></div>
+        </div></div>"""
+        tweets = parse_html_timeline(html, "https://mirror.example")
+        assert tweets[0]["media"] == ["https://pbs.twimg.com/media/HVbziVaWQAAxGi1.jpg"]
+
+    def test_url_guid_is_normalised_to_status_id(self):
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Search</title>
+<item>
+  <title>No cursor. No Claude.</title>
+  <link>http://x.example/user/status/1908638138399945182#m</link>
+  <guid>http://x.example/user/status/1908638138399945182#m</guid>
+  <pubDate>Sat, 05 Apr 2025 21:49:27 GMT</pubDate>
+  <description>&lt;p&gt;No Claude&lt;/p&gt;</description>
+</item>
+</channel></rss>"""
+        tweets = parse_rss_feed(xml, "https://x.example")
+        assert tweets[0]["id"] == "1908638138399945182"
+        assert tweets[0]["url"].startswith("https://x.example/user/status/1908638138399945182")
+
+
 class TestRssFeed:
     def test_extracts_items(self, user_rss):
         tweets = parse_rss_feed(user_rss, "https://nitter.netbub.com")
@@ -128,26 +154,22 @@ class TestRssFeed:
         assert "<p>" not in tweet["text"]
         assert "<br" not in tweet["text"]
 
-    def test_media_urls_are_absolute(self, user_rss):
+    def test_media_urls_are_canonical_twimg_urls(self, user_rss):
         tweets = parse_rss_feed(user_rss, "https://nitter.netbub.com")
-        for tweet in tweets:
-            for media in tweet["media"]:
-                assert media.startswith("https://nitter.netbub.com/")
+        media_urls = [media for tweet in tweets for media in tweet["media"]]
+        assert media_urls
+        assert all(media.startswith("https://pbs.twimg.com/") for media in media_urls)
 
-    def test_url_guid_is_normalised_to_status_id(self):
+    def test_mirror_absolute_media_url_is_normalized(self):
         xml = """<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0"><channel><title>Search</title>
-<item>
-  <title>No cursor. No Claude.</title>
-  <link>http://x.example/user/status/1908638138399945182#m</link>
-  <guid>http://x.example/user/status/1908638138399945182#m</guid>
-  <pubDate>Sat, 05 Apr 2025 21:49:27 GMT</pubDate>
-  <description>&lt;p&gt;No Claude&lt;/p&gt;</description>
-</item>
-</channel></rss>"""
-        tweets = parse_rss_feed(xml, "https://x.example")
-        assert tweets[0]["id"] == "1908638138399945182"
-        assert tweets[0]["url"].startswith("https://x.example/user/status/1908638138399945182")
+<rss version="2.0"><channel><title>T</title><item>
+<title>Hello</title><link>https://mirror.example/user/status/123</link><guid>123</guid>
+<description>&lt;img src="https://mirror.example/media/HaOKZiHacAEOy0q.jpg?name=small&amp;amp;format=webp" /&gt;</description>
+</item></channel></rss>"""
+        tweets = parse_rss_feed(xml, "https://mirror.example")
+        assert tweets[0]["media"] == [
+            "https://pbs.twimg.com/media/HaOKZiHacAEOy0q.jpg?name=small&format=webp"
+        ]
 
     def test_malformed_feed_is_empty(self):
         assert parse_rss_feed("<rss><item>unclosed", INSTANCE) == []
