@@ -19,7 +19,7 @@ rest of :mod:`nitter_search`, so it is safe to import from any layer.
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import List, Literal, Optional, Tuple, Union
 
 #: Server-side Nitter/Twitter search operators.  A token beginning with any of
 #: these prefixes is a filter for the server, not literal tweet text.
@@ -45,6 +45,7 @@ OPERATOR_PREFIXES = (
 
 #: One parsed alternative: ``[(term, negated), ...]`` with terms lowercased.
 Alternative = List[Tuple[str, bool]]
+_Token = Union[Tuple[Literal["or", "op"]], Tuple[Literal["term"], str, bool]]
 
 
 def _is_operator(token: str) -> bool:
@@ -76,13 +77,13 @@ def _read_phrase(query: str, start: int) -> Tuple[str, int]:
     return "".join(chars), index
 
 
-def _tokenize(query: str) -> List[Tuple[str, ...]]:
-    """Turn a query string into ``("or",)`` or ``("term", text, negated)``.
+def _tokenize(query: str) -> List[_Token]:
+    """Turn a query string into ``("or",)``, ``("op",)`` or ``("term", text, negated)``.
 
     Never raises: malformed quotes are treated as an unterminated phrase, and
     stray punctuation is kept as a literal substring.
     """
-    tokens: List[Tuple[str, ...]] = []
+    tokens: List[_Token] = []
     index = 0
     length = len(query)
 

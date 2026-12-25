@@ -21,9 +21,13 @@ from __future__ import annotations
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Optional, Tuple
+from importlib import import_module
+from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from .parse import classify_page
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Browser
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -102,7 +106,7 @@ def http_get(url: str, timeout: float = 10.0) -> str:
 def camoufox_ready() -> bool:
     """True when Camoufox and its browser payload are both installed."""
     try:
-        from camoufox import pkgman
+        pkgman = import_module("camoufox.pkgman")
     except ImportError:
         return False
     try:
@@ -147,7 +151,7 @@ class BrowserSession:
         self.backend: Optional[str] = None
         self._camoufox: Any = None
         self._playwright: Any = None
-        self._browser: Any = None
+        self._browser: Optional[Browser] = None
         self._context: Any = None
         self._page: Any = None
         self._pages_served = 0
@@ -158,8 +162,8 @@ class BrowserSession:
     def available(self) -> bool:
         return camoufox_ready() or _playwright_ready()
 
-    def _start_camoufox(self) -> None:
-        from camoufox.sync_api import Camoufox
+    def _start_camoufox(self) -> Browser:
+        Camoufox = import_module("camoufox.sync_api").Camoufox
 
         options: dict[str, Any] = {
             "headless": self.headless,
@@ -169,18 +173,20 @@ class BrowserSession:
         if self.geoip:
             options["geoip"] = True
         self._camoufox = Camoufox(**options)
-        self._browser = self._camoufox.__enter__()
+        browser: Browser = self._camoufox.__enter__()
         self.backend = "camoufox"
+        return browser
 
-    def _start_playwright(self, channel: Optional[str]) -> None:
+    def _start_playwright(self, channel: Optional[str]) -> Browser:
         from playwright.sync_api import sync_playwright
 
         self._playwright = sync_playwright().start()
         launch_options: dict[str, Any] = {"headless": self.headless}
         if channel:
             launch_options["channel"] = channel
-        self._browser = self._playwright.chromium.launch(**launch_options)
+        browser: Browser = self._playwright.chromium.launch(**launch_options)
         self.backend = channel or "chromium"
+        return browser
 
     def start(self) -> None:
         if self._browser is not None:
@@ -197,17 +203,17 @@ class BrowserSession:
                     if not camoufox_ready():
                         errors.append("camoufox: browser payload not installed")
                         continue
-                    self._start_camoufox()
+                    self._browser = self._start_camoufox()
                 elif backend == "chromium":
                     if not _playwright_ready():
                         errors.append("chromium: playwright not installed")
                         continue
-                    self._start_playwright(None)
+                    self._browser = self._start_playwright(None)
                 elif backend == "chrome":
                     if not _playwright_ready():
                         errors.append("chrome: playwright not installed")
                         continue
-                    self._start_playwright("chrome")
+                    self._browser = self._start_playwright("chrome")
                 else:
                     errors.append(f"{backend}: unknown backend")
                     continue

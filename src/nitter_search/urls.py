@@ -154,8 +154,8 @@ def _query_params(
             if int(value) < 0:
                 raise ValidationError(f"{name} cannot be negative")
             params.append((name, str(int(value))))
-    for value in normalize_filters(filters):
-        params.append(("filter", value))
+    for filter_name in normalize_filters(filters):
+        params.append(("filter", filter_name))
     if cursor:
         params.append(("cursor", cursor))
     return params

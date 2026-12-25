@@ -17,7 +17,8 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from functools import partial
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlparse
 
 from . import instances as instances_mod
@@ -73,7 +74,7 @@ def _clean_user(value: Any) -> Optional[str]:
     return text or None
 
 
-def parse_status_reference(value: str) -> Tuple[Optional[str], Optional[str]]:
+def parse_status_reference(value: str) -> Tuple[Optional[str], str]:
     """Extract ``(username, status_id)`` from a status URL or raw numeric id.
 
     Accepts full ``x.com`` / ``twitter.com`` / Nitter URLs such as
@@ -200,7 +201,7 @@ def _remaining(deadline: float) -> float:
 
 
 def _iter_parallel(
-    jobs: List[Tuple[str, Callable[[], Dict[str, Any]]]], wait_budget: float
+    jobs: Sequence[Tuple[str, Callable[[], Dict[str, Any]]]], wait_budget: float
 ) -> Iterator[Tuple[str, Dict[str, Any], Optional[BaseException]]]:
     """Yield completed job results as they finish, up to ``wait_budget``.
 
@@ -501,26 +502,19 @@ def get_tweet(
         remaining = _remaining(deadline)
         if remaining > 0:
             http_timeout = min(MAX_HTTP_TIMEOUT, remaining)
-            jobs: List[Tuple[str, Callable[[], Dict[str, Any]]]] = []
+            jobs = []
             for base in targets:
                 page_url = f"{str(base).rstrip('/')}/{resolved_user}/status/{status_id}"
-                jobs.append(
-                    (
-                        base,
-                        lambda b=base, u=page_url, t=http_timeout: _http_probe(
-                            b, u, status_id, t
-                        ),
-                    )
-                )
-            for base, result, exc in _iter_parallel(
+                jobs.append((base, partial(_http_probe, base, page_url, status_id, http_timeout)))
+            for base, result, error in _iter_parallel(
                 jobs, min(HTTP_PHASE_TIMEOUT, remaining)
             ):
-                if exc is not None:
+                if error is not None:
                     finalize(
                         base,
                         ok=False,
                         method=None,
-                        error=_combine_errors("http", f"{type(exc).__name__}: {exc}"),
+                        error=_combine_errors("http", f"{type(error).__name__}: {error}"),
                         status="error",
                     )
                     continue
@@ -561,18 +555,13 @@ def get_tweet(
         if rss_candidates and remaining > 0.05:
             rss_timeout = min(MAX_RSS_TIMEOUT, remaining)
             rss_jobs = [
-                (
-                    base,
-                    lambda b=base, t=rss_timeout: _rss_probe(
-                        b, resolved_user, status_id, t
-                    ),
-                )
+                (base, partial(_rss_probe, base, resolved_user, status_id, rss_timeout))
                 for base in rss_candidates
             ]
-            for base, result, exc in _iter_parallel(
+            for base, result, error in _iter_parallel(
                 rss_jobs, min(RSS_PHASE_TIMEOUT, remaining)
             ):
-                if exc is not None:
+                if error is not None:
                     continue
                 if result.get("ok") and result.get("tweet"):
                     finalize(

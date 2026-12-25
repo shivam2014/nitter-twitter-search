@@ -10,7 +10,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Iterator, List, Optional
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from .urls import extract_status_id, rewrite_host
 
@@ -271,6 +271,11 @@ def _clean_text(value: Optional[str]) -> str:
     return text.strip()
 
 
+def _string_attr(tag: Optional[Tag], name: str) -> Optional[str]:
+    value = tag.get(name) if tag else None
+    return value if isinstance(value, str) else None
+
+
 def _inline_text(node) -> str:
     """Flatten a tweet body without injecting breaks around inline links."""
     if node is None:
@@ -318,7 +323,7 @@ def parse_html_timeline(
         if content is None:
             continue
 
-        classes = item.get("class") or []
+        classes = item.get_attribute_list("class")
         is_reply = "tweet-body" in " ".join(classes) and item.select_one(
             ".replying-to"
         ) is not None
@@ -331,12 +336,12 @@ def parse_html_timeline(
 
         date_link = item.select_one(".tweet-date a") or item.select_one("a.tweet-date")
         published = parse_timestamp(
-            (date_link.get("title") if date_link else None)
+            _string_attr(date_link, "title")
             or (date_link.get_text(strip=True) if date_link else None)
         )
 
         link_el = item.select_one("a.tweet-link") or item.select_one(".tweet-date a")
-        href = link_el.get("href") if link_el else None
+        href = _string_attr(link_el, "href")
         url = rewrite_host(href, instance) if href else None
 
         username_el = item.select_one(".username") or item.select_one(".tweet-header .username")
@@ -368,9 +373,9 @@ def parse_html_timeline(
                 "quote": _inline_text(quoted) or None,
                 "pinned": pinned,
                 "media": [
-                    canonical_media_url(img.get("src"), instance)
+                    canonical_media_url(src, instance)
                     for img in item.select(".attachments img, .still-image img")
-                    if img.get("src")
+                    if (src := _string_attr(img, "src"))
                 ],
             }
         )
@@ -381,13 +386,11 @@ def parse_html_cursor(html: str) -> Optional[str]:
     """Return the ``show-more`` cursor value from a results page, if any."""
     soup = BeautifulSoup(html or "", "html.parser")
     link = soup.select_one(".show-more a") or soup.select_one("a.more")
-    if link is None:
-        return None
-    href = link.get("href") or ""
+    href = _string_attr(link, "href")
     if not href:
         return None
     query = parse_qs(urlparse(href).query)
-    cursor = (query.get("cursor") or [None])[0]
+    cursor = (query.get("cursor") or [""])[0]
     if cursor:
         return cursor
     # Older layouts put the raw cursor in the path segment.
@@ -454,9 +457,9 @@ def parse_rss_feed(xml: str, instance: str) -> List[Dict[str, Any]]:
                 "quote": None,
                 "pinned": False,
                 "media": [
-                    canonical_media_url(img.get("src"), instance)
+                    canonical_media_url(src, instance)
                     for img in BeautifulSoup(description, "html.parser").find_all("img")
-                    if img.get("src")
+                    if (src := _string_attr(img, "src"))
                 ],
             }
         )
