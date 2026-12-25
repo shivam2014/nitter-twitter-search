@@ -397,14 +397,26 @@ def _hostname(instance: str) -> str:
 
 
 def fetch_status(timeout: float = 8.0) -> List[Dict[str, Any]]:
-    """Return the merged instance list from every tracker, or ``[]`` if none answer."""
+    """Return the merged instance list from every tracker, or ``[]`` if none answer.
+
+    ``timeout`` bounds the whole discovery pass across all trackers, not each
+    tracker separately, so a slow or hanging tracker cannot delay a search.
+    """
     merged: List[Dict[str, Any]] = []
     seen: set[str] = set()
-    per_tracker = min(max(1.0, float(timeout)), 4.0)
+    try:
+        budget = max(0.05, float(timeout))
+    except (TypeError, ValueError):
+        budget = 8.0
+    deadline = time.monotonic() + budget
     for url in STATUS_URLS:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        per_tracker = min(remaining, 4.0)
         try:
             payload = json.loads(_http_get(url, timeout=per_tracker))
-        except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError):
+        except Exception:
             continue
         hosts = payload.get("hosts") if isinstance(payload, dict) else None
         if not isinstance(hosts, list):
@@ -600,9 +612,14 @@ def candidates(
         page_limit = max(0, int(limit))
     except (TypeError, ValueError):
         page_limit = 5
+    try:
+        budget = max(0.05, float(timeout))
+    except (TypeError, ValueError):
+        budget = 8.0
+    started = time.monotonic()
 
     records = discover(
-        force=force, timeout=timeout, capabilities=capabilities
+        force=force, timeout=budget, capabilities=capabilities
     )
     if not force:
         chosen = records[:page_limit]
@@ -611,12 +628,15 @@ def candidates(
             health_rank(record["url"], capabilities, state=state) == 2
             for record in chosen
         ):
-            # Cached/status list may be stale; refresh discovery once, bounded.
-            records = discover(
-                force=True,
-                timeout=min(float(timeout), 8.0),
-                capabilities=capabilities,
-            )
+            # Cached/status list may be stale; refresh discovery once, bounded
+            # by whatever remains of the caller's discovery budget.
+            remaining = budget - (time.monotonic() - started)
+            if remaining > 0.05:
+                records = discover(
+                    force=True,
+                    timeout=min(remaining, 8.0),
+                    capabilities=capabilities,
+                )
     return [record["url"] for record in records][:page_limit]
 
 

@@ -2,7 +2,7 @@
 
 import pytest
 
-from nitter_search.query import matches_query, parse_query
+from nitter_search.query import extract_search_operators, matches_query, parse_query
 
 
 class TestPlainTerms:
@@ -369,3 +369,46 @@ class TestNoCrashFuzz:
     def test_malformed_queries_return_bool(self, query):
         for text in ("", "cats", "dogs", "foo bar", "🚀 🎉", "from:user"):
             assert isinstance(matches_query(text, query), bool)
+
+
+class TestExtractSearchOperators:
+    def test_extracts_from_and_date_bounds(self):
+        assert extract_search_operators(
+            "from:chanoncharts since:2026-12-21 until:2026-12-24"
+        ) == (
+            None,
+            {"from": "chanoncharts", "since": "2026-12-21", "until": "2026-12-24"},
+        )
+
+    def test_keeps_other_terms_and_quoted_phrases(self):
+        assert extract_search_operators('from:chanoncharts "hello world" cats') == (
+            '"hello world" cats',
+            {"from": "chanoncharts"},
+        )
+
+    def test_or_queries_are_left_untouched(self):
+        query = 'from:chanoncharts "hello world" OR cats'
+        assert extract_search_operators(query) == (query, {})
+
+    def test_quoted_operator_text_is_not_extracted(self):
+        assert extract_search_operators('"from:user" hello') == (
+            '"from:user" hello',
+            {},
+        )
+
+    def test_can_leave_from_in_query(self):
+        assert extract_search_operators(
+            "from:chanoncharts hello", extract_from=False
+        ) == ("from:chanoncharts hello", {})
+
+    def test_invalid_dates_are_left_alone(self):
+        assert extract_search_operators("since:yesterday hello") == (
+            "since:yesterday hello",
+            {},
+        )
+
+    def test_strips_at_sign_from_handle(self):
+        assert extract_search_operators("from:@chanoncharts") == (
+            None,
+            {"from": "chanoncharts"},
+        )

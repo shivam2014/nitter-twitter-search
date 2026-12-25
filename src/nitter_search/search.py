@@ -15,7 +15,7 @@ from .parse import (
     parse_html_timeline,
     parse_rss_feed,
 )
-from .query import matches_query
+from .query import extract_search_operators, matches_query
 from .transport import (
     BrowserSession,
     ChallengeBlocked,
@@ -25,6 +25,7 @@ from .transport import (
     shutdown_default_session,
 )
 from .urls import (
+    USERNAME_RE,
     ValidationError,
     build_profile_url,
     build_search_url,
@@ -40,6 +41,7 @@ DEFAULT_TIMEOUT = 25.0
 RSS_TIMEOUT = 4.0
 BROWSER_ATTEMPT_TIMEOUT = 8.0
 BROWSER_STATS_TIMEOUT = 15.0
+DISCOVERY_BUDGET = 2.0
 
 
 class NoResults(TransportError):
@@ -70,10 +72,22 @@ class SearchRequest:
 
     def validate(self) -> "SearchRequest":
         self.user = normalize_username(self.user)
-        self.query = (self.query or "").strip() or None
+        raw_query = (self.query or "").strip() or None
+        operators: Dict[str, str] = {}
+        if raw_query:
+            raw_query, operators = extract_search_operators(
+                raw_query, extract_from=self.user is None
+            )
+        if self.user is None and operators.get("from"):
+            self.user = normalize_username(operators["from"])
+        self.query = raw_query
         self.sort = normalize_sort(self.sort)
         if not self.user and not self.query:
             raise ValidationError("Provide a username, a query, or both")
+        if self.since is None and operators.get("since"):
+            self.since = operators["since"]
+        if self.until is None and operators.get("until"):
+            self.until = operators["until"]
         self.since = normalize_date(self.since, "since")
         self.until = normalize_date(self.until, "until")
         if self.since and self.until and self.since > self.until:
@@ -138,10 +152,24 @@ def _sort_newest_first(tweets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted(tweets, key=lambda tweet: tweet.get("date") or "", reverse=True)
 
 
+def _uses_profile(request: SearchRequest) -> bool:
+    """True when the request is a plain user timeline with no search filters."""
+    return bool(
+        request.user
+        and not request.query
+        and not request.since
+        and not request.until
+        and not request.filters
+        and request.min_faves is None
+        and request.min_retweets is None
+        and request.min_replies is None
+    )
+
+
 def _url_for(
     request: SearchRequest, instance: str, rss: bool, cursor: Optional[str] = None
 ) -> str:
-    if request.user and not request.query:
+    if _uses_profile(request):
         return build_profile_url(instance, request.user, rss=rss, cursor=cursor)
     return build_search_url(
         instance,
@@ -172,7 +200,7 @@ class Outcome:
 
 def _capability(request: SearchRequest, method: str) -> str:
     transport = "html" if method == "browser" else "rss"
-    if not request.query:
+    if _uses_profile(request):
         return f"timeline_{transport}"
     if request.sort == "top":
         return f"search_top_{transport}"
@@ -247,25 +275,30 @@ def _fetch_rss(request: SearchRequest, instance: str, budget: float) -> Outcome:
     started = time.monotonic()
     try:
         payload = http_get(_url_for(request, instance, rss=True), timeout=budget)
-    except Exception as exc:  # noqa: BLE001 - mapped into an outcome
-        status = _classify_error(exc)
-        return Outcome("rss", status, error=str(exc), elapsed_ms=int((time.monotonic() - started) * 1000))
+        state = classify_page(payload)
+        if state != "ok":
+            outcome = _state_outcome(request, "rss", state)
+            outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
+            return outcome
 
-    state = classify_page(payload)
-    if state != "ok":
-        outcome = _state_outcome(request, "rss", state)
+        tweets = parse_rss_feed(payload, instance)
+        if not tweets and ".timeline-item" in payload:
+            # A few mirrors serve rendered HTML for /rss URLs; parse it instead
+            # of throwing away a valid response.
+            tweets = parse_html_timeline(payload, instance, include_replies=request.include_replies)
+        tweets = _verify_tweets(request, tweets)
+        outcome = Outcome("rss", "ok" if tweets else "empty", tweets=tweets)
         outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
         return outcome
-
-    tweets = parse_rss_feed(payload, instance)
-    if not tweets and ".timeline-item" in payload:
-        # A few mirrors serve rendered HTML for /rss URLs; parse it instead
-        # of throwing away a valid response.
-        tweets = parse_html_timeline(payload, instance, include_replies=request.include_replies)
-    tweets = _verify_tweets(request, tweets)
-    outcome = Outcome("rss", "ok" if tweets else "empty", tweets=tweets)
-    outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
-    return outcome
+    except Exception as exc:  # noqa: BLE001 - one bad mirror must not abort the search
+        status = _classify_error(exc)
+        detail = str(exc) or type(exc).__name__
+        return Outcome(
+            "rss",
+            status,
+            error=detail,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
 
 
 def _fetch_browser(
@@ -291,7 +324,15 @@ def _fetch_browser(
             remaining,
             BROWSER_STATS_TIMEOUT if request.with_stats else BROWSER_ATTEMPT_TIMEOUT,
         )
-        url = _url_for(request, instance, rss=False, cursor=cursor)
+        try:
+            url = _url_for(request, instance, rss=False, cursor=cursor)
+        except Exception as exc:  # noqa: BLE001 - mapped into an outcome
+            return Outcome(
+                "browser",
+                _classify_error(exc),
+                error=str(exc) or type(exc).__name__,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
         try:
             payload = session.fetch(url, timeout=budget)
         except Exception as exc:  # noqa: BLE001 - mapped into an outcome
@@ -312,7 +353,24 @@ def _fetch_browser(
                 elapsed_ms=int((time.monotonic() - started) * 1000),
             )
         saw_page = True
-        state = classify_page(payload)
+        try:
+            state = classify_page(payload)
+        except Exception as exc:  # noqa: BLE001 - one bad mirror must not abort the search
+            detail = f"Parse error: {type(exc).__name__}: {exc}"
+            if collected:
+                return Outcome(
+                    "browser",
+                    "ok",
+                    tweets=collected,
+                    error=f"partial: {detail}",
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
+            return Outcome(
+                "browser",
+                "error",
+                error=detail,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
         if state != "ok":
             if state == "empty":
                 last_status = "empty"
@@ -341,17 +399,34 @@ def _fetch_browser(
                 elapsed_ms=int((time.monotonic() - started) * 1000),
             )
 
-        page_tweets = parse_html_timeline(
-            payload, instance, include_replies=request.include_replies
-        )
-        if not page_tweets and ".timeline-item" in payload:
+        try:
+            page_tweets = parse_html_timeline(
+                payload, instance, include_replies=request.include_replies
+            )
+            if not page_tweets and ".timeline-item" in payload:
+                return Outcome(
+                    "browser",
+                    "error",
+                    error="Parser found no tweets in timeline markup",
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
+            page_tweets = _verify_tweets(request, page_tweets)
+        except Exception as exc:  # noqa: BLE001 - one bad mirror must not abort the search
+            detail = f"Parse error: {type(exc).__name__}: {exc}"
+            if collected:
+                return Outcome(
+                    "browser",
+                    "ok",
+                    tweets=collected,
+                    error=f"partial: {detail}",
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
             return Outcome(
                 "browser",
                 "error",
-                error="Parser found no tweets in timeline markup",
+                error=detail,
                 elapsed_ms=int((time.monotonic() - started) * 1000),
             )
-        page_tweets = _verify_tweets(request, page_tweets)
         if page_tweets:
             collected.extend(page_tweets)
             last_status = "ok"
@@ -437,6 +512,45 @@ def _terminal_status(request: SearchRequest, status: str) -> bool:
     return bool(request.user)
 
 
+def _username_query_hint(request: SearchRequest) -> Optional[str]:
+    """Explain the common mistake of searching a bare handle as tweet text."""
+    if request.user or not request.query:
+        return None
+    text = request.query.strip()
+    if not text or any(character.isspace() for character in text):
+        return None
+    handle = text.lstrip("@")
+    if not USERNAME_RE.match(handle):
+        return None
+    return (
+        "Nitter keyword search matches tweet text, not usernames; "
+        f"pass user='{handle}' or query='from:{handle}' to search that account."
+    )
+
+
+def _empty_error(request: SearchRequest, base: str) -> str:
+    hint = _username_query_hint(request)
+    return f"{base} {hint}" if hint else base
+
+
+def _fallback_targets(
+    override: Optional[List[str]], limit: int = 5
+) -> List[str]:
+    """Resolve explicit overrides or local seeds when discovery itself fails."""
+    values = list(override) if override else list(getattr(instances_mod, "SEED_INSTANCES", ()))
+    targets: List[str] = []
+    for value in values:
+        try:
+            normalized = normalize_instance(value)
+        except Exception:
+            continue
+        if normalized not in targets:
+            targets.append(normalized)
+        if len(targets) >= limit:
+            break
+    return targets
+
+
 def _compose_metadata(
     request: SearchRequest,
     envelope: Dict[str, Any],
@@ -464,7 +578,10 @@ def _compose_metadata(
 
     statuses = [record.get("status") for record in records]
     if records and all(record.get("ok") and record.get("status") == "empty" for record in records):
-        metadata.update(status="empty", error="No tweets found for that request.")
+        metadata.update(
+            status="empty",
+            error=_empty_error(request, "No tweets found for that request."),
+        )
     elif any(status in {"missing", "protected"} for status in statuses) and request.user:
         metadata.update(
             status="not_found",
@@ -478,7 +595,10 @@ def _compose_metadata(
     ):
         metadata.update(
             status="empty",
-            error="No tweets found for that request, or the remaining mirrors timed out.",
+            error=_empty_error(
+                request,
+                "No tweets found for that request, or the remaining mirrors timed out.",
+            ),
         )
     else:
         metadata.update(
@@ -503,6 +623,7 @@ def search(request: SearchRequest) -> Dict[str, Any]:
 
     envelope = _envelope(request)
     metadata = envelope["search_metadata"]
+    deadline = time.monotonic() + request.timeout
     try:
         if request.query and request.sort == "top":
             wanted_capabilities = ["search_top_rss", "search_top_html"]
@@ -510,17 +631,28 @@ def search(request: SearchRequest) -> Dict[str, Any]:
             wanted_capabilities = ["search_rss", "search_html"]
         else:
             wanted_capabilities = ["timeline_rss", "timeline_html"]
+        discovery_timeout = min(
+            DISCOVERY_BUDGET, max(0.05, deadline - time.monotonic())
+        )
         targets = instances_mod.candidates(
             request.instances,
             limit=5,
             capabilities=wanted_capabilities,
+            timeout=discovery_timeout,
         )
     except ValidationError as exc:
         metadata["error"] = str(exc)
         metadata["status"] = "error"
         return envelope
+    except Exception as exc:  # noqa: BLE001 - discovery failure must not crash the call
+        targets = _fallback_targets(request.instances)
+        if not targets:
+            metadata["error"] = (
+                f"Could not resolve Nitter instances: {type(exc).__name__}: {exc}"
+            )
+            metadata["status"] = "error"
+            return envelope
 
-    deadline = time.monotonic() + request.timeout
     records: List[Dict[str, Any]] = []
     by_url: Dict[str, Dict[str, Any]] = {}
 
@@ -539,14 +671,13 @@ def search(request: SearchRequest) -> Dict[str, Any]:
 
     session = request.browser
     owns_session = session is None
-    if session is None:
-        session = get_default_session()
-
     browser_first = request.with_stats or (
         not request.query and request.limit > 20
     )
 
     try:
+        if session is None:
+            session = get_default_session()
         if browser_first:
             # Stats or multi-page timelines require rendered pages; try the
             # browser first but still degrade to RSS per mirror if it fails.
@@ -636,6 +767,13 @@ def search(request: SearchRequest) -> Dict[str, Any]:
                     if outcome.status == "timeout" or time.monotonic() >= deadline:
                         deadline_hit = True
                         break
+    except Exception as exc:  # noqa: BLE001 - keep the MCP server alive and report why
+        metadata["error"] = f"Search failed: {type(exc).__name__}: {exc}"
+        metadata["status"] = "error"
+        metadata["instances_tried"] = [
+            record for record in by_url.values() if record.get("status") is not None
+        ]
+        return envelope
     finally:
         if owns_session:
             # A CLI call owns its browser; the MCP server keeps its own alive.
