@@ -468,3 +468,127 @@ class TestQueryVerification:
         assert result["tweets"]
         for tweet in result["tweets"]:
             assert "artemis" in tweet["text"].lower()
+
+
+class TestDiscoveryAndRobustness:
+    def test_discovery_timeout_is_bounded_by_request_budget(self, monkeypatch):
+        captured = {}
+
+        def fake_candidates(override, limit=5, **kwargs):
+            captured.update(kwargs)
+            return ["https://a.example"]
+
+        monkeypatch.setattr(search_module.instances_mod, "candidates", fake_candidates)
+        monkeypatch.setattr(search_module, "http_get", lambda url, timeout: RSS)
+        result = search(SearchRequest(user="NASA", limit=1, timeout=2.0))
+        assert result["tweets"]
+        assert "timeout" in captured
+        assert 0 < captured["timeout"] <= 2.0
+
+    def test_discovery_failure_falls_back_to_seeds(self, monkeypatch):
+        def boom(*args, **kwargs):
+            raise OSError("tracker down")
+
+        monkeypatch.setattr(search_module.instances_mod, "candidates", boom)
+        monkeypatch.setattr(
+            search_module.instances_mod, "SEED_INSTANCES", ("https://seed.example",)
+        )
+        monkeypatch.setattr(search_module, "http_get", lambda url, timeout: RSS)
+        result = search(SearchRequest(user="NASA", limit=2))
+        assert result["tweets"]
+        assert result["search_metadata"]["mirror_used"] == "https://seed.example"
+
+    def test_parse_failure_on_one_mirror_falls_back(self, monkeypatch):
+        wire(
+            monkeypatch,
+            ["https://bad.example", "https://good.example"],
+            http=lambda url, timeout: RSS,
+            session=FakeSession([]),
+        )
+        real_parse = search_module.parse_rss_feed
+
+        def flaky_parse(xml, instance):
+            if instance == "https://bad.example":
+                raise RuntimeError("bad markup")
+            return real_parse(xml, instance)
+
+        monkeypatch.setattr(search_module, "parse_rss_feed", flaky_parse)
+        result = search(SearchRequest(user="NASA", limit=2))
+        assert result["tweets"]
+        assert result["search_metadata"]["mirror_used"] == "https://good.example"
+        tried = result["search_metadata"]["instances_tried"]
+        assert tried[0]["ok"] is False
+        assert "bad markup" in tried[0]["error"]
+
+
+class TestQueryOperators:
+    def test_from_operator_scopes_search_and_applies_dates(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            return OPERATOR_RSS
+
+        wire(monkeypatch, ["https://a.example"], http=http, session=FakeSession([]))
+        result = search(
+            SearchRequest(
+                query="from:chanoncharts since:2026-12-21 until:2026-12-24",
+                limit=5,
+            )
+        )
+        assert calls
+        assert "/chanoncharts/search/rss" in calls[0]
+        assert "since=2026-12-21" in calls[0]
+        assert "until=2026-12-24" in calls[0]
+        assert "from%3A" not in calls[0]
+        # OPERATOR_RSS is dated 2026-12-20, outside the requested range.
+        assert result["tweets"] == []
+
+    def test_from_operator_with_text_keeps_text_query(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            return OPERATOR_RSS
+
+        wire(monkeypatch, ["https://a.example"], http=http, session=FakeSession([]))
+        result = search(SearchRequest(query="from:chanoncharts 3uFPSync", limit=5))
+        assert calls
+        assert "/chanoncharts/search/rss" in calls[0]
+        assert "q=3uFPSync" in calls[0]
+        assert "from%3A" not in calls[0]
+        assert [tweet["id"] for tweet in result["tweets"]] == ["2134273197235380471"]
+
+    def test_user_with_dates_only_uses_search_url(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            return OPERATOR_RSS
+
+        wire(monkeypatch, ["https://a.example"], http=http, session=FakeSession([]))
+        result = search(
+            SearchRequest(
+                user="chanoncharts",
+                since="2026-12-20",
+                until="2026-12-24",
+                limit=5,
+            )
+        )
+        assert calls
+        assert "/chanoncharts/search/rss" in calls[0]
+        assert "since=2026-12-20" in calls[0]
+        assert "until=2026-12-24" in calls[0]
+        assert result["tweets"]
+
+    def test_empty_username_query_error_suggests_user_scope(self, monkeypatch):
+        wire(
+            monkeypatch,
+            ["https://a.example"],
+            http=lambda url, timeout: EMPTY_RSS,
+            session=FakeSession([EMPTY_RSS]),
+        )
+        result = search(SearchRequest(query="chanoncharts", limit=5))
+        error = result["search_metadata"]["error"]
+        assert "no tweets found" in error.lower()
+        assert "user=" in error or "from:" in error

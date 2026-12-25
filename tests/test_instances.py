@@ -1,5 +1,6 @@
 """Instance discovery, capability-aware health memory and probing."""
 
+import http.client
 import json
 import time
 import urllib.error
@@ -348,6 +349,31 @@ class TestStatusTrackers:
         monkeypatch.setattr(instances, "_http_get", fake_get)
         hosts = instances.fetch_status()
         assert [host["url"] for host in hosts] == ["https://two.example"]
+
+    def test_fetch_status_skips_tracker_raising_http_exception(self, monkeypatch):
+        def fake_get(url, timeout=8.0):
+            if "d420.de" in url:
+                raise http.client.IncompleteRead(b"partial")
+            return '{"hosts": [{"url": "https://two.example", "healthy": true}]}'
+
+        monkeypatch.setattr(instances, "_http_get", fake_get)
+        hosts = instances.fetch_status()
+        assert [host["url"] for host in hosts] == ["https://two.example"]
+
+    def test_fetch_status_bounds_total_time_across_trackers(self, monkeypatch):
+        calls = []
+
+        def fake_get(url, timeout=8.0):
+            calls.append(timeout)
+            time.sleep(min(float(timeout), 0.06))
+            return '{"hosts": [{"url": "https://one.example", "healthy": true}]}'
+
+        monkeypatch.setattr(instances, "_http_get", fake_get)
+        started = time.monotonic()
+        instances.fetch_status(timeout=0.05)
+        elapsed = time.monotonic() - started
+        assert len(calls) == 1
+        assert elapsed < 0.2
 
 
 class TestCandidates:

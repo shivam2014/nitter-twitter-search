@@ -241,19 +241,26 @@ def canonical_media_url(url: Optional[str], instance: str) -> Optional[str]:
     parsed = urlparse(raw)
     host = (parsed.hostname or "").lower()
     path = unquote(parsed.path or "")
+    query = parsed.query
     if host == "twimg.com" or host.endswith(".twimg.com"):
         return raw
+    if not host and path and not path.startswith("/"):
+        path = f"/{path}"
     if path.startswith("/pic/media/") or path.startswith("/pic/orig/media/"):
         prefix = "/pic/orig/media/" if path.startswith("/pic/orig/media/") else "/pic/media/"
         tail = path[len(prefix):].lstrip("/")
-        tail = re.sub(r":(?:thumb|small|medium|large|orig)$", "", tail)
-        if tail.startswith("media/"):
-            tail = tail[len("media/"):]
-        if tail:
-            return f"https://pbs.twimg.com/media/{quote(tail, safe='.-_~')}"
+        tail_path, _, embedded_query = tail.partition("?")
+        tail_path = re.sub(r":(?:thumb|small|medium|large|orig)$", "", tail_path)
+        if tail_path.startswith("media/"):
+            tail_path = tail_path[len("media/"):]
+        if tail_path:
+            encoded = quote(tail_path, safe=".-_~")
+            query_parts = [part for part in (embedded_query, query) if part]
+            suffix = f"?{'&'.join(query_parts)}" if query_parts else ""
+            return f"https://pbs.twimg.com/media/{encoded}{suffix}"
     for prefix in _TWIMG_MEDIA_PREFIXES:
         if path.startswith(prefix):
-            suffix = f"?{parsed.query}" if parsed.query else ""
+            suffix = f"?{query}" if query else ""
             encoded_path = quote(path, safe="/.-_~")
             return f"https://pbs.twimg.com{encoded_path}{suffix}"
     if host:

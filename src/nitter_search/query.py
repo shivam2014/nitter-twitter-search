@@ -19,7 +19,8 @@ rest of :mod:`nitter_search`, so it is safe to import from any layer.
 
 from __future__ import annotations
 
-from typing import List, Literal, Optional, Tuple, Union
+import re
+from typing import Dict, List, Literal, Optional, Tuple, Union
 
 #: Server-side Nitter/Twitter search operators.  A token beginning with any of
 #: these prefixes is a filter for the server, not literal tweet text.
@@ -193,6 +194,83 @@ def parse_query(query: Optional[str]) -> List[Alternative]:
     return [[]]
 
 
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def extract_search_operators(
+    query: Optional[str], *, extract_from: bool = True
+) -> Tuple[Optional[str], Dict[str, str]]:
+    """Split server-side ``from:``/``since:``/``until:`` filters from a query.
+
+    Returns ``(remaining_query, operators)``.  Only valid usernames and
+    ``YYYY-MM-DD`` dates are extracted; anything else stays in the query so
+    the server and the local matcher keep their existing behaviour.  Quoted
+    phrases are preserved verbatim and never treated as operators.  Queries
+    with a standalone ``OR`` are left untouched because moving an operator
+    into URL parameters would change which alternative it applies to.
+    """
+    if query is None:
+        return None, {}
+    text = str(query)
+    if not text.strip():
+        return None, {}
+
+    tokens: List[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        while index < length and text[index].isspace():
+            index += 1
+        if index >= length:
+            break
+        start = index
+        if text[index] == '"':
+            _, index = _read_phrase(text, index + 1)
+            tokens.append(text[start:index])
+            continue
+        while index < length and not text[index].isspace() and text[index] != '"':
+            index += 1
+        raw = text[start:index]
+        if not raw:
+            continue
+        if _is_operator(raw) and raw.endswith(":") and index < length and text[index] == '"':
+            _, end = _read_phrase(text, index + 1)
+            raw = text[start:end]
+            index = end
+        tokens.append(raw)
+
+    if any(token.lower() == "or" for token in tokens):
+        return text.strip() or None, {}
+
+    kept: List[str] = []
+    operators: Dict[str, str] = {}
+    for raw in tokens:
+        lowered = raw.lower()
+        if not raw.startswith("-"):
+            if extract_from and lowered.startswith("from:") and "from" not in operators:
+                handle = raw[5:].strip().lstrip("@")
+                if _USERNAME_RE.match(handle):
+                    operators["from"] = handle
+                    continue
+            if lowered.startswith("since:") and "since" not in operators:
+                value = raw[6:].strip()
+                if _DATE_RE.match(value):
+                    operators["since"] = value
+                    continue
+            if lowered.startswith("until:") and "until" not in operators:
+                value = raw[6:].strip()
+                if _DATE_RE.match(value):
+                    operators["until"] = value
+                    continue
+        kept.append(raw)
+
+    if not operators:
+        return text.strip() or None, {}
+    remaining = " ".join(kept).strip()
+    return (remaining or None), operators
+
+
 def _alternative_matches(haystack: str, alternative: Alternative) -> bool:
     for term, negated in alternative:
         present = term in haystack
@@ -227,4 +305,9 @@ def matches_query(text: str, query: Optional[str]) -> bool:
     return False
 
 
-__all__ = ["OPERATOR_PREFIXES", "matches_query", "parse_query"]
+__all__ = [
+    "OPERATOR_PREFIXES",
+    "extract_search_operators",
+    "matches_query",
+    "parse_query",
+]

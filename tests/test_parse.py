@@ -208,6 +208,22 @@ class TestRssFeed:
             "https://pbs.twimg.com/media/HaOKZiHacAEOy0q.jpg?name=small&format=webp"
         ]
 
+    def test_reported_mirror_media_url_maps_to_twimg_cdn(self):
+        url = "https://xcopy.uk/media/HaQKwWgWYAAW4hZ.jpg?name=small&format=webp"
+        assert canonical_media_url(url, "https://xcopy.uk") == (
+            "https://pbs.twimg.com/media/HaQKwWgWYAAW4hZ.jpg?name=small&format=webp"
+        )
+
+    def test_relative_media_path_maps_to_twimg_cdn(self):
+        assert canonical_media_url(
+            "media/HaQKwWgWYAAW4hZ.jpg?name=small&format=webp", "https://xcopy.uk"
+        ) == "https://pbs.twimg.com/media/HaQKwWgWYAAW4hZ.jpg?name=small&format=webp"
+
+    def test_legacy_pic_media_embedded_query_is_preserved(self):
+        assert canonical_media_url(
+            "/pic/media%2Fabc.jpg%3Fname%3Dsmall%26format%3Dwebp", INSTANCE
+        ) == "https://pbs.twimg.com/media/abc.jpg?name=small&format=webp"
+
     def test_malformed_feed_is_empty(self):
         assert parse_rss_feed("<rss><item>unclosed", INSTANCE) == []
         assert parse_rss_feed("not xml at all", INSTANCE) == []
