@@ -74,3 +74,44 @@ jobs:
             --title "nitter-search ${GITHUB_REF_NAME}" \
             --generate-notes \
             --verify-tag
+
+      - name: Update Homebrew tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update."
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          sha="$(sha256sum "dist/nitter_twitter_search-${version}.tar.gz" | cut -d' ' -f1)"
+          rm -rf /tmp/homebrew-tap
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/shivam2014/homebrew-tap.git" /tmp/homebrew-tap
+          python3 - "$version" "$sha" /tmp/homebrew-tap/Formula/nitter-search.rb <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          version, sha, path = sys.argv[1:4]
+          formula = Path(path)
+          text = formula.read_text()
+          text = re.sub(r'version "[^"]+"', f'version "{version}"', text, count=1)
+          text = re.sub(
+              r'url "https://github\.com/shivam2014/nitter-twitter-search/releases/download/v[^"]+"',
+              f'url "https://github.com/shivam2014/nitter-twitter-search/releases/download/v{version}/nitter_twitter_search-{version}.tar.gz"',
+              text,
+              count=1,
+          )
+          text = re.sub(r'sha256 "[0-9a-f]{64}"', f'sha256 "{sha}"', text, count=1)
+          formula.write_text(text)
+          PY
+          cd /tmp/homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/nitter-search.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew formula is already up to date."
+            exit 0
+          fi
+          git commit -m "Update nitter-search to ${GITHUB_REF_NAME}"
+          git push origin HEAD:main

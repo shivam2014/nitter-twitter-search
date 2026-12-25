@@ -111,6 +111,19 @@ python3 -m pip install -e '.[camoufox]' && camoufox fetch
 The tool still works without Camoufox. RSS and HTTP paths need no browser, and
 browser fallback degrades to Playwright Chromium, then Chrome.
 
+### Homebrew
+
+On macOS or Linux:
+
+```bash
+brew tap shivam2014/tap
+brew install nitter-search
+```
+
+This installs the `nitter-search` CLI and `nitter-search-mcp` server. Browser
+fallback still uses Playwright Chromium or an installed Google Chrome; the
+formula caveats show how to add them.
+
 ## Use
 
 To request original-size photos in `media`, set `original_images=true` on the
@@ -401,6 +414,8 @@ git push origin v2.1.0
 The release workflow tests the tag, builds the wheel and sdist, checks them
 with Twine, and publishes a GitHub Release with generated notes and
 `SHA256SUMS`. A tag that does not match the package version fails the workflow.
+When the `HOMEBREW_TAP_TOKEN` repository secret is set, it also updates
+`Formula/nitter-search.rb` in `shivam2014/homebrew-tap`.
 
 Live checks in December 2026: `search_tweets(query="Claude", limit=3)` returned
 in 1.8 seconds for `sort="latest"` and 1.2 seconds for `sort="top"`, both via
