@@ -361,15 +361,8 @@ def parse_html_timeline(
         quote = item.select_one(".quote")
         if status_id is not None and quote:
             quote.extract()
-        date_link = item.select_one(".tweet-date a") or item.select_one("a.tweet-date")
-        link_el = item.select_one("a.tweet-link") or date_link
-        href = link_el.get("href") if link_el else None
-        url = rewrite_host(str(href), instance) if href else None
-        tweet_id = extract_status_id(url)
-        if status_id is not None and tweet_id != status_id:
-            continue
 
-        classes = item.get("class") or []
+        classes = item.get_attribute_list("class")
         is_reply = "tweet-body" in " ".join(classes) and item.select_one(
             ".replying-to"
         ) is not None
@@ -387,10 +380,19 @@ def parse_html_timeline(
         if not (text or article or has_media):
             continue
 
+        date_link = item.select_one(".tweet-date a") or item.select_one("a.tweet-date")
         published = parse_timestamp(
             (date_link.get("title") if date_link else None)
             or (date_link.get_text(strip=True) if date_link else None)
         )
+
+        link_el = item.select_one("a.tweet-link") or item.select_one(".tweet-date a")
+        href = link_el.get("href") if link_el else None
+        url = rewrite_host(href, instance) if href else None
+
+        tweet_id = extract_status_id(url)
+        if status_id is not None and tweet_id != status_id:
+            continue
 
         username_el = item.select_one(".username") or item.select_one(".tweet-header .username")
         username = username_el.get_text(strip=True).lstrip("@") if username_el else None
