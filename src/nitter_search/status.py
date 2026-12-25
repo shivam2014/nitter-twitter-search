@@ -29,6 +29,7 @@ from .transport import (
     TransportError,
     http_get,
 )
+from .urls import with_original_images
 
 DEFAULT_STATUS_TIMEOUT = 15.0
 MAX_CANDIDATES = 8
@@ -350,9 +351,11 @@ def get_tweet(
     instance: Optional[str] = None,
     timeout: float = 15.0,
     allow_browser: bool = True,
+    original_images: bool = False,
 ) -> Dict[str, Any]:
     """Fetch one tweet by status URL or numeric id.
 
+    Set ``original_images=True`` to request original-size photo URLs in ``media``.
     Returns ``{"search_metadata": {...}, "tweet": {...} or None}``. Network,
     classification and timeout failures are reported in the envelope's
     ``error`` field instead of raised.
@@ -487,7 +490,7 @@ def get_tweet(
         return _envelope(
             status_id=status_id,
             user=resolved_user,
-            tweet=tweet,
+            tweet=with_original_images(tweet) if original_images else tweet,
             mirror_used=base,
             method=method,
             error=None,

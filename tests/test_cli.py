@@ -132,6 +132,7 @@ class TestRequestBuilding:
                 "--filter", "media",
                 "--min-faves", "10",
                 "--stats",
+                "--original-images",
                 "--no-browser",
                 "--exclude-replies",
                 "--instance", "https://a.example",
@@ -146,6 +147,7 @@ class TestRequestBuilding:
         assert request.filters == ["media"]
         assert request.min_faves == 10
         assert request.with_stats is True
+        assert request.original_images is True
         assert request.allow_browser is False
         assert request.include_replies is False
         assert request.instances == ["https://a.example"]

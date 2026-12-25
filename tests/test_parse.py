@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from nitter_search.parse import (
+    canonical_media_url,
     classify_page,
     count_to_int,
     detect_private,
@@ -14,9 +15,45 @@ from nitter_search.parse import (
     parse_rss_feed,
     parse_timestamp,
 )
+from nitter_search.urls import original_photo_url
 
 INSTANCE = "https://nitter.jaydenha.uk"
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+class TestOriginalImages:
+    @pytest.mark.parametrize(
+        "url,expected",
+        [
+            (
+                "https://pbs.twimg.com/media/HaU4SjYbwAAAIrK.jpg?name=small&format=webp",
+                "HaU4SjYbwAAAIrK.jpg?name=orig",
+            ),
+            ("/pic/media%2Fabc.jpg%3Fname%3Dsmall%26format%3Dwebp", "abc.jpg?name=orig"),
+            ("//pbs.twimg.com/media/a_b-c.png", "a_b-c.png?name=orig"),
+            ("/pic/media%2Fabc.jpg%3Athumb", "abc.jpg?name=orig"),
+            (f"{INSTANCE}/media/abc.jpg?name=medium", "abc.jpg?name=orig"),
+            ("https://pbs.twimg.com/media/abc?format=png&name=large", "abc?format=png&name=orig"),
+        ],
+    )
+    def test_photo_urls(self, url, expected):
+        original = f"https://pbs.twimg.com/media/{expected}"
+        assert original_photo_url(canonical_media_url(url, INSTANCE)) == original
+        assert original_photo_url(original) == original
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://pbs.twimg.com/ext_tw_video_thumb/123/abc.jpg?name=small",
+            "https://pbs.twimg.com/card_img/abc.jpg",
+            "https://pbs.twimg.com/profile_images/abc.jpg",
+            "https://pbs.twimg.com/media/clip.mp4",
+            "https://video.twimg.com/media/abc.jpg",
+            "https://pbs.twimg.com.example/media/abc.jpg?name=small",
+        ],
+    )
+    def test_other_media_unchanged(self, url):
+        assert original_photo_url(url) == url
 
 
 class TestCounts:

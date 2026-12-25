@@ -41,6 +41,12 @@ MIN_TOOL_TIMEOUT = 1.0
 MAX_TOOL_TIMEOUT = 50.0
 ERROR_LIMIT = 240
 
+_ORIGINAL_IMAGES = {
+    "type": "boolean",
+    "default": False,
+    "description": "Return original-size URLs for attached photos in media.",
+}
+
 TOOLS: List[Dict[str, Any]] = [
     {
         "name": "search_tweets",
@@ -96,6 +102,7 @@ TOOLS: List[Dict[str, Any]] = [
                         "(several seconds) but returns engagement data."
                     ),
                 },
+                "original_images": _ORIGINAL_IMAGES,
                 "instance": {
                     "type": "string",
                     "description": "Pin one Nitter instance URL instead of auto-selecting",
@@ -125,6 +132,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "user": {"type": "string", "description": "Twitter username without @"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
                 "with_stats": {"type": "boolean", "description": "Collect engagement counts"},
+                "original_images": _ORIGINAL_IMAGES,
                 "instance": {"type": "string", "description": "Pin one instance URL"},
                 "timeout": {
                     "type": "number",
@@ -161,6 +169,7 @@ TOOLS: List[Dict[str, Any]] = [
                     "type": "string",
                     "description": "Twitter username without @, needed with a raw status id",
                 },
+                "original_images": _ORIGINAL_IMAGES,
                 "instance": {
                     "type": "string",
                     "description": "Pin one Nitter instance URL instead of auto-selecting",
@@ -261,6 +270,7 @@ def _run_search(arguments: Dict[str, Any], *, force_user_only: bool = False) -> 
         min_replies=arguments.get("min_replies"),
         instances=[arguments["instance"]] if arguments.get("instance") else None,
         with_stats=bool(arguments.get("with_stats")),
+        original_images=arguments.get("original_images") is True,
         timeout=_clamp_timeout(arguments.get("timeout"), DEFAULT_SEARCH_TIMEOUT),
     )
     return _trim(search(request))
@@ -282,6 +292,7 @@ def call_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             str(reference),
             user=arguments.get("user"),
             instance=arguments.get("instance"),
+            original_images=arguments.get("original_images") is True,
             timeout=_clamp_timeout(arguments.get("timeout"), DEFAULT_STATUS_TIMEOUT),
         )
     if name == "list_nitter_instances":

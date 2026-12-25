@@ -32,6 +32,7 @@ from .urls import (
     normalize_instance,
     normalize_sort,
     normalize_username,
+    with_original_images,
 )
 
 MAX_PAGES = 5
@@ -65,6 +66,7 @@ class SearchRequest:
     include_replies: bool = True
     timeout: float = DEFAULT_TIMEOUT
     browser: Optional[BrowserSession] = None
+    original_images: bool = False
 
     def validate(self) -> "SearchRequest":
         self.user = normalize_username(self.user)
@@ -455,6 +457,8 @@ def _compose_metadata(
             partial=bool(partial),
             error=None,
         )
+        if request.original_images:
+            tweets = [with_original_images(tweet) for tweet in tweets]
         envelope["tweets"] = tweets
         return envelope
 

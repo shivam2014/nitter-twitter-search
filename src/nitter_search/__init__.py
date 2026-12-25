@@ -48,6 +48,7 @@ def search_tweets(
     with_stats: bool = False,
     instance: Optional[str] = None,
     sort: str = "latest",
+    original_images: bool = False,
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """Search tweets and return ``{"search_metadata": ..., "tweets": [...]}``.
@@ -62,6 +63,7 @@ def search_tweets(
         limit: Maximum tweets to return.
         with_stats: Use a browser so like/reply/retweet counts are populated.
         instance: Pin a single Nitter instance instead of auto-selecting.
+        original_images: Request original-size URLs for attached photos.
 
     Extra keyword arguments are forwarded to :class:`SearchRequest`, so
     ``filters``, ``min_faves``, ``include_replies`` and ``timeout`` all work.
@@ -75,6 +77,7 @@ def search_tweets(
         with_stats=with_stats,
         instances=[instance] if instance else None,
         sort=sort,
+        original_images=original_images,
         **kwargs,
     )
     return search(request)

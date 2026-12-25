@@ -97,6 +97,18 @@ def wire(monkeypatch, instances, http=None, session=None):
 
 
 class TestTransportChoice:
+    @pytest.mark.parametrize("with_stats", [False, True])
+    def test_original_images(self, monkeypatch, with_stats):
+        wire(
+            monkeypatch,
+            ["https://a.example"],
+            http=lambda url, timeout: RSS,
+            session=FakeSession([PROFILE]),
+        )
+        result = nitter_search.search_tweets(user="NASA", with_stats=with_stats, original_images=True)
+        media = [url for tweet in result["tweets"] for url in tweet["media"]]
+        assert "https://pbs.twimg.com/media/HVbziVaWQAAxGi1.jpg?name=orig" in media
+
     def test_rss_first_for_plain_requests(self, monkeypatch):
         session = FakeSession([])
         wire(monkeypatch, ["https://a.example"], http=lambda url, timeout=10: RSS, session=session)
