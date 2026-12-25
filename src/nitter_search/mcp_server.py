@@ -53,7 +53,9 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "search_tweets",
         "description": (
             "Search public Twitter/X posts through Nitter mirrors. Scopes to a user "
-            "when 'user' is given, otherwise searches globally. Returns tweets with "
+            "when 'user' is given, otherwise searches globally. If a handle-led "
+            "query returns no keyword results, it is retried as that user's "
+            "tweets. Returns tweets with "
             "text, date, URL and (when with_stats is true) engagement counts. "
             "Use sort='latest' for newest tweets and sort='top' for X relevance "
             "ranking. For research, news, opinions or current events, use this "

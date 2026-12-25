@@ -56,6 +56,27 @@ OPERATOR_RSS = """<?xml version="1.0" encoding="UTF-8"?>
 </item>
 </channel></rss>"""
 
+USER_QUERY_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel><title>Chan / @ChanOnCharts</title>
+<item>
+  <title>ChanOnCharts RS setup recap</title>
+  <link>https://a.example/ChanOnCharts/status/2135855339295883410</link>
+  <guid>2135855339295883410</guid>
+  <pubDate>Wed, 23 Dec 2026 21:49:29 GMT</pubDate>
+  <description>&lt;p&gt;ChanOnCharts RS setup recap&lt;/p&gt;</description>
+  <dc:creator>@ChanOnCharts</dc:creator>
+</item>
+<item>
+  <title>Unrelated trading note</title>
+  <link>https://a.example/ChanOnCharts/status/2135480497740681665</link>
+  <guid>2135480497740681665</guid>
+  <pubDate>Tue, 22 Dec 2026 21:00:00 GMT</pubDate>
+  <description>&lt;p&gt;Unrelated trading note&lt;/p&gt;</description>
+  <dc:creator>@ChanOnCharts</dc:creator>
+</item>
+</channel></rss>"""
+
 
 class FakeSession:
     def __init__(self, pages):
@@ -592,3 +613,96 @@ class TestQueryOperators:
         error = result["search_metadata"]["error"]
         assert "no tweets found" in error.lower()
         assert "user=" in error or "from:" in error
+
+
+class TestHandleLedQueries:
+    def test_bare_username_query_retries_as_from_search(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            if "from%3Achanoncharts" in url:
+                return USER_QUERY_RSS
+            return EMPTY_RSS
+
+        wire(
+            monkeypatch,
+            ["https://a.example"],
+            http=http,
+            session=FakeSession([EMPTY_RSS]),
+        )
+        result = search(SearchRequest(query="chanoncharts", limit=5))
+        assert result["tweets"]
+        assert result["search_metadata"]["query"] == "chanoncharts"
+        assert result["search_metadata"]["resolved_user"] == "chanoncharts"
+        assert any("from%3Achanoncharts" in url for url in calls)
+        assert all("/chanoncharts/rss" not in url for url in calls)
+
+    def test_username_plus_term_retries_as_from_search_and_filters(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            if "from%3AChanOnCharts" in url:
+                return USER_QUERY_RSS
+            return EMPTY_RSS
+
+        wire(
+            monkeypatch,
+            ["https://a.example"],
+            http=http,
+            session=FakeSession([EMPTY_RSS]),
+        )
+        result = search(SearchRequest(query="ChanOnCharts RS", limit=5))
+        assert [tweet["id"] for tweet in result["tweets"]] == ["2135855339295883410"]
+        assert result["search_metadata"]["query"] == "ChanOnCharts RS"
+        assert result["search_metadata"]["resolved_user"] == "ChanOnCharts"
+        assert any("from%3AChanOnCharts" in url for url in calls)
+
+    def test_normal_keyword_results_are_never_scoped(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            return USER_QUERY_RSS
+
+        wire(monkeypatch, ["https://a.example"], http=http, session=FakeSession([]))
+        result = search(SearchRequest(query="ChanOnCharts RS", limit=5))
+        assert result["tweets"]
+        assert "resolved_user" not in result["search_metadata"]
+        assert calls and all("from%3A" not in url for url in calls)
+
+    def test_handle_retry_rejects_tweets_from_other_authors(self, monkeypatch):
+        def http(url, timeout=10):
+            if "from%3Achanoncharts" in url:
+                return RSS
+            return EMPTY_RSS
+
+        wire(
+            monkeypatch,
+            ["https://a.example"],
+            http=http,
+            session=FakeSession([EMPTY_RSS]),
+        )
+        result = search(SearchRequest(query="chanoncharts", limit=5))
+        assert result["tweets"] == []
+        assert "resolved_user" not in result["search_metadata"]
+
+    def test_short_keyword_query_stays_global(self, monkeypatch):
+        calls = []
+
+        def http(url, timeout=10):
+            calls.append(url)
+            return EMPTY_RSS
+
+        wire(
+            monkeypatch,
+            ["https://a.example"],
+            http=http,
+            session=FakeSession([EMPTY_RSS]),
+        )
+        result = search(SearchRequest(query="mars rover", limit=5))
+        assert result["tweets"] == []
+        assert "resolved_user" not in result["search_metadata"]
+        assert calls and "q=mars+rover" in calls[0]
+        assert "from%3A" not in calls[0]

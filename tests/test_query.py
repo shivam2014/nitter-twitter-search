@@ -2,7 +2,12 @@
 
 import pytest
 
-from nitter_search.query import extract_search_operators, matches_query, parse_query
+from nitter_search.query import (
+    extract_search_operators,
+    matches_query,
+    parse_query,
+    split_username_query,
+)
 
 
 class TestPlainTerms:
@@ -412,3 +417,42 @@ class TestExtractSearchOperators:
             None,
             {"from": "chanoncharts"},
         )
+
+
+class TestSplitUsernameQuery:
+    def test_bare_username(self):
+        assert split_username_query("chanoncharts") == ("chanoncharts", None)
+        assert split_username_query("ChanOnCharts") == ("ChanOnCharts", None)
+        assert split_username_query("@ChanOnCharts") == ("ChanOnCharts", None)
+
+    def test_username_with_terms(self):
+        assert split_username_query("ChanOnCharts RS") == ("ChanOnCharts", "RS")
+        assert split_username_query("chanoncharts varis setup") == (
+            "chanoncharts",
+            "varis setup",
+        )
+
+    def test_short_keyword_queries_stay_global(self):
+        assert split_username_query("mars") is None
+        assert split_username_query("Claude") is None
+        assert split_username_query("mars rover") is None
+        assert split_username_query("3uFPSync") is None
+
+    def test_quoted_phrase_is_not_a_username(self):
+        assert split_username_query('"ChanOnCharts" RS') is None
+
+    def test_negated_quoted_phrase_is_preserved(self):
+        assert split_username_query('chanoncharts -"RS setup"') == (
+            "chanoncharts",
+            '-"RS setup"',
+        )
+
+    def test_double_at_is_not_a_handle(self):
+        assert split_username_query("@@chanoncharts") is None
+
+    def test_operators_and_or_are_not_username_queries(self):
+        assert split_username_query("from:chanoncharts RS") is None
+        assert split_username_query("filter:media chanoncharts") is None
+        assert split_username_query("chanoncharts OR cats") is None
+        assert split_username_query("not-a-valid-handle") is None
+        assert split_username_query("") is None

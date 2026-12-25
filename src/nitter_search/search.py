@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from urllib.parse import urlparse
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -15,7 +16,7 @@ from .parse import (
     parse_html_timeline,
     parse_rss_feed,
 )
-from .query import extract_search_operators, matches_query
+from .query import extract_search_operators, matches_query, split_username_query
 from .transport import (
     BrowserSession,
     ChallengeBlocked,
@@ -69,6 +70,10 @@ class SearchRequest:
     timeout: float = DEFAULT_TIMEOUT
     browser: Optional[BrowserSession] = None
     original_images: bool = False
+    resolved_user: Optional[str] = None
+    server_query: Optional[str] = None
+    local_query: Optional[str] = None
+    record_health: bool = True
 
     def validate(self) -> "SearchRequest":
         self.user = normalize_username(self.user)
@@ -174,7 +179,7 @@ def _url_for(
     return build_search_url(
         instance,
         user=request.user,
-        query=request.query,
+        query=request.server_query if request.server_query is not None else request.query,
         since=request.since,
         until=request.until,
         filters=request.filters,
@@ -241,10 +246,44 @@ def _state_outcome(request: SearchRequest, method: str, state: str, detail: str 
     return Outcome(method=method, status="error", error=detail or state or "unknown page state")
 
 
+def _local_query(request: SearchRequest) -> Optional[str]:
+    if request.resolved_user is not None:
+        return request.local_query
+    return request.query
+
+
+def _tweet_belongs_to(tweet: Dict[str, Any], handle: str) -> bool:
+    """True when the tweet is authored by (or retweeted by) ``handle``."""
+    target = str(handle or "").strip().lstrip("@").lower()
+    if not target:
+        return True
+    author = str(tweet.get("author") or "").strip().lstrip("@").lower()
+    if author == target:
+        return True
+    retweeted_by = str(tweet.get("retweeted_by") or "").strip().lstrip("@").lower()
+    if retweeted_by == target:
+        return True
+    url = str(tweet.get("url") or "")
+    try:
+        parts = [part for part in urlparse(url).path.split("/") if part]
+    except Exception:
+        return False
+    if len(parts) >= 3 and parts[1].lower() == "status":
+        return parts[0].lstrip("@").lower() == target
+    return False
+
+
 def _filter_tweets(request: SearchRequest, tweets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    if not request.query:
+    if request.resolved_user is not None:
+        tweets = [
+            tweet
+            for tweet in tweets
+            if _tweet_belongs_to(tweet, request.resolved_user)
+        ]
+    query = _local_query(request)
+    if not query:
         return tweets
-    return [tweet for tweet in tweets if matches_query(str(tweet.get("text") or ""), request.query)]
+    return [tweet for tweet in tweets if matches_query(str(tweet.get("text") or ""), query)]
 
 
 def _filter_dates(request: SearchRequest, tweets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -453,6 +492,8 @@ def _fetch_browser(
 
 
 def _record_health(instance: str, request: SearchRequest, outcome: Outcome) -> None:
+    if not request.record_health:
+        return
     healthy = outcome.status in {"ok", "empty"}
     error = None if healthy else (outcome.error or outcome.status)
     try:
@@ -609,6 +650,46 @@ def _compose_metadata(
             ),
         )
     return envelope
+
+
+def _handle_query_fallback(
+    request: SearchRequest, deadline: float
+) -> Optional[Dict[str, Any]]:
+    """Retry an empty keyword query as a handle-scoped Nitter search.
+
+    Normal keyword search always runs first and its results win.  Only when it
+    returns nothing do we try interpreting a leading handle as ``from:handle``
+    on Nitter's search endpoint, filtering any remaining terms locally.
+    """
+    if request.user or request.resolved_user or not request.query:
+        return None
+    split = split_username_query(request.query)
+    if split is None:
+        return None
+    handle, remaining = split
+    remaining_time = deadline - time.monotonic()
+    if remaining_time <= 0.05:
+        return None
+    fallback_request = replace(
+        request,
+        resolved_user=handle,
+        server_query=f"from:{handle}",
+        local_query=remaining,
+        timeout=max(0.05, remaining_time),
+        record_health=False,
+    )
+    result = search(fallback_request)
+    if not result["tweets"]:
+        return None
+    metadata = result["search_metadata"]
+    metadata["query"] = request.query
+    metadata["user"] = request.user
+    metadata["sort"] = request.sort
+    metadata["since"] = request.since
+    metadata["until"] = request.until
+    metadata["limit"] = request.limit
+    metadata["resolved_user"] = handle
+    return result
 
 
 def search(request: SearchRequest) -> Dict[str, Any]:
@@ -792,8 +873,15 @@ def search(request: SearchRequest) -> Dict[str, Any]:
         if not tweets:
             collected = []
         else:
-            if request.query:
-                tweets = [tweet for tweet in tweets if _matches_query(tweet, request.query)]
+            if request.resolved_user is not None:
+                tweets = [
+                    tweet
+                    for tweet in tweets
+                    if _tweet_belongs_to(tweet, request.resolved_user)
+                ]
+            local_query = _local_query(request)
+            if local_query:
+                tweets = [tweet for tweet in tweets if _matches_query(tweet, local_query)]
             return _compose_metadata(
                 request,
                 envelope,
@@ -827,6 +915,10 @@ def search(request: SearchRequest) -> Dict[str, Any]:
             ),
         )
         return envelope
+
+    fallback = _handle_query_fallback(request, deadline)
+    if fallback is not None:
+        return fallback
 
     if deadline_hit and not any(record.get("status") == "empty" for record in attempted):
         metadata["instances_tried"] = attempted

@@ -198,6 +198,39 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def _raw_tokens(text: str) -> List[str]:
+    """Split ``text`` into raw tokens, keeping quoted phrases intact."""
+    tokens: List[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        while index < length and text[index].isspace():
+            index += 1
+        if index >= length:
+            break
+        start = index
+        if text[index] == "-" and index + 1 < length and text[index + 1] == '"':
+            _, end = _read_phrase(text, index + 2)
+            tokens.append(text[start:end])
+            index = end
+            continue
+        if text[index] == '"':
+            _, index = _read_phrase(text, index + 1)
+            tokens.append(text[start:index])
+            continue
+        while index < length and not text[index].isspace() and text[index] != '"':
+            index += 1
+        raw = text[start:index]
+        if not raw:
+            continue
+        if _is_operator(raw) and raw.endswith(":") and index < length and text[index] == '"':
+            _, end = _read_phrase(text, index + 1)
+            raw = text[start:end]
+            index = end
+        tokens.append(raw)
+    return tokens
+
+
 def extract_search_operators(
     query: Optional[str], *, extract_from: bool = True
 ) -> Tuple[Optional[str], Dict[str, str]]:
@@ -216,30 +249,7 @@ def extract_search_operators(
     if not text.strip():
         return None, {}
 
-    tokens: List[str] = []
-    index = 0
-    length = len(text)
-    while index < length:
-        while index < length and text[index].isspace():
-            index += 1
-        if index >= length:
-            break
-        start = index
-        if text[index] == '"':
-            _, index = _read_phrase(text, index + 1)
-            tokens.append(text[start:index])
-            continue
-        while index < length and not text[index].isspace() and text[index] != '"':
-            index += 1
-        raw = text[start:index]
-        if not raw:
-            continue
-        if _is_operator(raw) and raw.endswith(":") and index < length and text[index] == '"':
-            _, end = _read_phrase(text, index + 1)
-            raw = text[start:end]
-            index = end
-        tokens.append(raw)
-
+    tokens = _raw_tokens(text)
     if any(token.lower() == "or" for token in tokens):
         return text.strip() or None, {}
 
@@ -269,6 +279,57 @@ def extract_search_operators(
         return text.strip() or None, {}
     remaining = " ".join(kept).strip()
     return (remaining or None), operators
+
+
+def split_username_query(query: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
+    """Return ``(username, remaining_query)`` when a query leads with a handle.
+
+    A query is treated as handle-led when it starts with ``@``, or its first
+    token looks like a handle rather than a short keyword: mixed case,
+    underscore or digits, or a long lowercase handle.  This keeps ordinary
+    keyword searches such as ``mars rover`` or ``Claude`` global while making
+    queries like ``chanoncharts`` and ``ChanOnCharts RS`` user-scoped.
+    """
+    if query is None:
+        return None
+    text = str(query)
+    if not text.strip():
+        return None
+    tokens = _raw_tokens(text)
+    if not tokens:
+        return None
+    if any(token.lower() == "or" for token in tokens):
+        return None
+    if any(_is_operator(token) for token in tokens):
+        return None
+    first_token = tokens[0]
+    if first_token.startswith("-") or first_token.startswith('"'):
+        return None
+    explicit = first_token.startswith("@")
+    handle = first_token[1:] if explicit else first_token
+    if not _USERNAME_RE.match(handle):
+        return None
+    if not explicit:
+        has_upper = any(character.isupper() for character in handle)
+        has_digit = any(character.isdigit() for character in handle)
+        has_underscore = "_" in handle
+        all_lower_letters = handle.isalpha() and handle.islower()
+        if len(tokens) == 1:
+            if not (
+                (all_lower_letters and len(handle) >= 11)
+                or (has_upper and not has_digit and not has_underscore and len(handle) >= 10)
+            ):
+                return None
+        else:
+            if not (
+                has_upper
+                or has_digit
+                or has_underscore
+                or (all_lower_letters and len(handle) >= 11)
+            ):
+                return None
+    remaining = " ".join(tokens[1:]).strip() or None
+    return handle, remaining
 
 
 def _alternative_matches(haystack: str, alternative: Alternative) -> bool:
@@ -310,4 +371,5 @@ __all__ = [
     "extract_search_operators",
     "matches_query",
     "parse_query",
+    "split_username_query",
 ]
