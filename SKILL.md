@@ -101,6 +101,11 @@ keyword search can miss a tweet that its status page still serves. Pass `url`
 sweeps public mirrors in parallel, so one dead or challenge-gated host does not
 block the rest, then checks mirror RSS feeds before a bounded browser pass.
 
+Only the requested status ID can match. A media-only post or an X Article
+can have empty `tweet.text`. For article cards, read `tweet.article.title`,
+`tweet.article.url` and `tweet.article.text`. A null article text means the
+mirror did not provide the body within the lookup budget.
+
 `search_tweets` also takes `sort`: `"latest"` (default, Nitter `f=tweets`,
 newest tweets) or `"top"` (Nitter `f=top`, X relevance/engagement ranking).
 Latest results are filtered and verified; Top results keep the mirror's ranked

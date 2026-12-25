@@ -143,7 +143,9 @@ TOOLS: List[Dict[str, Any]] = [
             "Fetch one tweet by a known X/Twitter/Nitter status URL or numeric status "
             "id. Preferred when you already have a link and search_tweets misses the "
             "tweet, because keyword search does not cover every status page. Accepts "
-            "a URL, or an id with user. The optional timeout argument (seconds, "
+            "a URL, or an id with user. For X Article cards, read tweet.article.title "
+            "and tweet.article.text (null if the body is unavailable). "
+            "The optional timeout argument (seconds, "
             "default 15, max 50) bounds the lookup."
         ),
         "inputSchema": {

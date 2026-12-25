@@ -81,8 +81,8 @@ read them before trusting an empty result. Every tweet carries `id`, `url`,
   quoted phrases, OR, negation and operators such as `from:`.
 - **Known links resolve directly.** `get_tweet` sweeps up to eight mirrors for
   `/<user>/status/<id>` in parallel, then checks mirror RSS feeds, then runs a
-  bounded browser pass. A known link can resolve when keyword search misses it
-  or a single mirror is down.
+  bounded browser pass. It returns only the requested ID, including when the
+  post contains just media or an X Article.
 - **Honest diagnostics.** `instances_tried` records the transport, status,
   tweet count and failure reason for each mirror that was tried.
 
@@ -300,6 +300,12 @@ relevant = search_tweets(query="Claude", limit=10, sort="top")
 one = get_tweet("https://x.com/Chenvi91/status/2134410562746679336?s=19")
 print(one["tweet"]["author"], one["tweet"]["text"])
 ```
+
+When a status page has an X Article card, `get_tweet` follows its article
+link on the same mirror within the original timeout. Read the title and
+body from `tweet["article"]["title"]` and `tweet["article"]["text"]`.
+The post's own `tweet["text"]` can be empty. If the body is unavailable,
+the post and card title are still returned with `article.text` set to `null`.
 
 ### Agent skill
 

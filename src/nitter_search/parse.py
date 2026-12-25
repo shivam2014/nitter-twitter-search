@@ -304,18 +304,69 @@ def _stat_lookup(item) -> Dict[str, Optional[int]]:
     return stats
 
 
+def _article_card(item, instance: str, status_id: str) -> Optional[Dict[str, Any]]:
+    card = item.select_one(".article-card, .card:has(a.card-container[href*='/article/'])")
+    if card is None:
+        return None
+    link = card.select_one("a[href]")
+    href = link.get("href", "") if link else ""
+    # Nitter uses the sharing status ID in both /i/article/ and /<user>/article/.
+    if not re.fullmatch(r"/[A-Za-z0-9_]{1,15}/article/" + re.escape(status_id), href):
+        if "article-card" not in card.get("class", []):
+            return None
+        href = ""
+    return {
+        "url": rewrite_host(href, instance) if href else None,
+        "title": _inline_text(card.select_one(".card-title")) or None,
+        "text": None,
+    }
+
+
+def parse_article(html: str, status_id: str) -> Dict[str, str]:
+    """Extract the article itself, excluding the byline, engagement and navigation."""
+    soup = BeautifulSoup(html, "html.parser")
+    article = soup.select_one("article.article-body, .note article")
+    if article is None:
+        return {}
+    link = article.select_one("a.article-date[href]")
+    if link and extract_status_id(str(link["href"])) != status_id:
+        return {}
+    heading = article.select_one("h1")
+    title = _inline_text(heading.extract()) if heading else ""
+    for node in article.select(".article-author, .author, .tweet-stats, .timeline-item"):
+        node.extract()
+    blocks = []
+    for block in article.select("h1, h2, h3, h4, h5, h6, p, li, blockquote, pre"):
+        if block.find_parent(["li", "blockquote", "pre"]):
+            continue
+        text = block.get_text().strip("\n") if block.name == "pre" else _inline_text(block)
+        if text:
+            blocks.append(text)
+    result = {"title": title} if title else {}
+    if blocks:
+        result["text"] = "\n\n".join(blocks)
+    return result
+
+
 def parse_html_timeline(
-    html: str, instance: str, include_replies: bool = True
+    html: str, instance: str, include_replies: bool = True, *, status_id: Optional[str] = None
 ) -> List[Dict[str, Any]]:
-    """Extract tweets from a Nitter timeline or search result page."""
+    """Extract timeline tweets or a single exact status, including textless posts."""
     soup = BeautifulSoup(html or "", "html.parser")
     tweets: List[Dict[str, Any]] = []
 
     for item in soup.select(".timeline-item"):
         if "show-more" in (item.get("class") or []):
             continue
-        content = item.select_one(".tweet-content") or item.select_one(".tweet-body")
-        if content is None:
+        quote = item.select_one(".quote")
+        if status_id is not None and quote:
+            quote.extract()
+        date_link = item.select_one(".tweet-date a") or item.select_one("a.tweet-date")
+        link_el = item.select_one("a.tweet-link") or date_link
+        href = link_el.get("href") if link_el else None
+        url = rewrite_host(str(href), instance) if href else None
+        tweet_id = extract_status_id(url)
+        if status_id is not None and tweet_id != status_id:
             continue
 
         classes = item.get("class") or []
@@ -325,19 +376,21 @@ def parse_html_timeline(
         if is_reply and not include_replies:
             continue
 
+        article = _article_card(item, instance, status_id) if status_id is not None else None
+        has_media = (
+            status_id is not None and item.select_one(".attachments, .still-image") is not None
+        )
+        content = item.select_one(".tweet-content")
+        if content is None and not (article or has_media):
+            content = item.select_one(".tweet-body")
         text = _inline_text(content)
-        if not text:
+        if not (text or article or has_media):
             continue
 
-        date_link = item.select_one(".tweet-date a") or item.select_one("a.tweet-date")
         published = parse_timestamp(
             (date_link.get("title") if date_link else None)
             or (date_link.get_text(strip=True) if date_link else None)
         )
-
-        link_el = item.select_one("a.tweet-link") or item.select_one(".tweet-date a")
-        href = link_el.get("href") if link_el else None
-        url = rewrite_host(href, instance) if href else None
 
         username_el = item.select_one(".username") or item.select_one(".tweet-header .username")
         username = username_el.get_text(strip=True).lstrip("@") if username_el else None
@@ -347,13 +400,14 @@ def parse_html_timeline(
         stats = _stat_lookup(item)
         pinned = item.select_one(".pinned") is not None
         retweeted_by = item.select_one(".retweet-header .username")
-        quoted = item.select_one(".quote .tweet-content")
+        quoted = quote.select_one(".tweet-content") if quote else None
 
         tweets.append(
             {
-                "id": extract_status_id(url),
+                "id": tweet_id,
                 "url": url,
                 "text": text,
+                **({"article": article} if article else {}),
                 "date": published,
                 "author": username,
                 "author_name": fullname,
@@ -374,6 +428,8 @@ def parse_html_timeline(
                 ],
             }
         )
+        if status_id is not None:
+            break
     return tweets
 
 

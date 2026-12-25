@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
 from . import instances as instances_mod
-from .parse import classify_page, parse_html_timeline, parse_rss_feed
+from .parse import classify_page, parse_article, parse_html_timeline, parse_rss_feed
 from .transport import (
     BrowserSession,
     ChallengeBlocked,
@@ -184,15 +184,10 @@ def _pick_tweet(
     body: str, instance: str, status_id: str
 ) -> Optional[Dict[str, Any]]:
     try:
-        tweets = parse_html_timeline(body, instance)
+        tweets = parse_html_timeline(body, instance, status_id=status_id)
     except Exception:
         return None
-    if not tweets:
-        return None
-    for tweet in tweets:
-        if str(tweet.get("id") or "") == str(status_id):
-            return tweet
-    return tweets[0]
+    return next(iter(tweets), None)
 
 
 def _remaining(deadline: float) -> float:
@@ -233,6 +228,30 @@ def _iter_parallel(
         if item[0] in pending:
             pending.discard(item[0])
             yield item
+
+
+def _fetch_article(
+    url: str, status_id: str, deadline: float, session: Optional[BrowserSession]
+) -> Dict[str, str]:
+    """Keep the matched status even if its article is slow or unavailable."""
+    remaining = _remaining(deadline)
+    if remaining <= 0.05:
+        return {}
+    if session is not None:
+        try:
+            body = session.fetch(url, timeout=min(MAX_BROWSER_TIMEOUT, remaining))
+            return parse_article(body, status_id)
+        except Exception:
+            return {}
+
+    timeout = min(MAX_HTTP_TIMEOUT, remaining)
+
+    def fetch() -> Dict[str, str]:
+        return parse_article(http_get(url, timeout=timeout), status_id)
+
+    for _, result, _ in _iter_parallel([(url, fetch)], timeout):
+        return result
+    return {}
 
 
 def _http_probe(
@@ -283,7 +302,7 @@ def _http_probe(
         return {
             "ok": False,
             "status": "empty",
-            "error": "http: no tweet on page",
+            "error": "http: no matching tweet",
             "need_browser": True,
             "elapsed_ms": elapsed,
         }
@@ -483,6 +502,9 @@ def get_tweet(
         method: str,
         tweet: Dict[str, Any],
     ) -> Dict[str, Any]:
+        article = tweet.get("article")
+        if article and article.get("url"):
+            article.update(_fetch_article(article["url"], tweet["id"], deadline, session))
         return _envelope(
             status_id=status_id,
             user=resolved_user,
@@ -661,7 +683,7 @@ def get_tweet(
                     ok=False,
                     method=None,
                     error=_combine_errors(
-                        record.get("error"), "browser: no tweet on page"
+                        record.get("error"), "browser: no matching tweet"
                     ),
                     status=browser_state if browser_state != "ok" else "empty",
                     elapsed_ms=int((time.monotonic() - started) * 1000),
