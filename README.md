@@ -7,6 +7,7 @@
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-1E2530?style=flat-square">
   <img alt="Tests 414 offline" src="https://img.shields.io/badge/tests-414%20offline-1E2530?style=flat-square">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-FF6B5E?style=flat-square">
+  <img alt="CI" src="https://github.com/shivam2014/nitter-twitter-search/actions/workflows/ci.yml/badge.svg">
 </p>
 
 Public X/Twitter search without an API key. `nitter-search` works as an MCP
